@@ -3169,7 +3169,9 @@ const FLEET=[
 const FLEET_PICK=['sedan','suv','hatch','sedan','pickup','suv','hatch','van','sedan','suv']; let FLEET_N=0;
 // one station of the side stamping: the uncut section, then each wheel opening cut up from its lower edge
 function fleetSection(D,z){ const s=clamp((z+D.L/2)/D.L,0,1), col=k=>kfCR(D._k[k],s);
-  const hw=col(0), sh=col(2), deck=Math.max(col(1),sh+.01), lo=col(3);
+  let hw=col(0), sh=col(2), deck=Math.max(col(1),sh+.01), lo=col(3);
+  { const E=D.end||[.16,.08,.06,.13,.06,.08], dF=D.L/2-z, dR=z+D.L/2, f=dF<dR, d=Math.max(0,f?dF:dR), k=f?0:3, ins=R=>d>=R?0:R-Math.sqrt(R*R-(R-d)*(R-d));
+    hw-=ins(E[k]); deck-=ins(E[k+1]); sh-=ins(E[k+1]); lo+=ins(E[k+2]); } // rounded bumpers: plan corners, deck edge and chin are quarter-ellipses into a smaller end cap
   let la=lo; D.axles.forEach(([az,r,tw])=>{ const Ro=r+.06, dz=z-az; if(Math.abs(dz)<Ro) la=Math.max(la,r*.97+Math.sqrt(Ro*Ro-dz*dz)); });
   const tw=D.axles[0][2], xi=Math.min(hw-.06,D.track-tw/2-.05), rk=Math.min(la+.11,sh-.12);
   return {hw,sh,deck,lo,la,pts:[[0,lo],[xi,lo],[xi,la],[hw-.07,la],[hw-.015,Math.min(la+.04,rk-.02)],[hw,rk],[hw,sh-.09],[hw-.02,sh-.02],[hw-.06,sh+.01],[hw*.62,lerp(sh,deck,.75)],[hw*.3,deck-.005],[0,deck]]}; }
@@ -3179,11 +3181,13 @@ const FLEET_GEO={}, FLEET_PAINT={}, TRAFFIC_RIM_M=new THREE.MeshStandardMaterial
 const trafficGlassM=new THREE.MeshStandardMaterial({color:0x07090d,metalness:.9,roughness:.12,envMapIntensity:1.2}), FLEET_LAMP_M=new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false});
 function fleetGeo(D,far){ const lot=far===2, key=D.id+(lot?'_lot':far?'_far':''); if(FLEET_GEO[key]) return FLEET_GEO[key]; // far: 1 = distant traffic, 2 = parked lots (instanced by the hundred)
   if(!D._k){ D._k=[1,2,3,4].map(j=>D.body.map(r=>[r[0],r[j]])); D._c=[1,2,3].map(j=>D.cab.map(r=>[r[0],r[j]])); }
-  const P={paint:[],glass:[],black:[],head:[],tail:[],lens:[],tire:[],rim:[]}, L=D.L, zA=-L/2, zB=L/2, V=(x,y,z)=>new THREE.Vector3(x,y,z);
+  const P={paint:[],glass:[],black:[],head:[],tail:[],lens:[],tire:[],rim:[]}, L=D.L, V=(x,y,z)=>new THREE.Vector3(x,y,z); let zA=-L/2, zB=L/2;
   const at=(arr,g,x,y,z,rx,ry)=>{ if(rx) g.rotateX(rx); if(ry) g.rotateY(ry); g.translate(x,y,z); arr.push(g); return g; };
   const bx=(arr,w,h,d,x,y,z,rx)=>at(arr,new THREE.BoxGeometry(w,h,d),x,y,z,rx);
   const tube=(arr,pts,r,seg)=>arr.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),seg||10,r,far?4:6,false));
-  const NS=lot?10:far?20:40, st=[]; for(let i=0;i<NS;i++){ const z=lerp(zA,zB,i/(NS-1)); st.push({z,pts:fleetSection(D,z).pts}); }
+  const NS=lot?10:far?18:34, NE=lot?0:far?3:6, zs=[]; for(let i=0;i<NS;i++) zs.push(lerp(zA,zB,i/(NS-1)));
+  for(let j=1;j<NE;j++){ const d=.17*(1-Math.cos(Math.PI/2*j/NE)); zs.push(zA+d,zB-d); }
+  const st=[...new Set(zs.map(z=>Math.round(z*1e4)/1e4))].sort((a,b)=>a-b).map(z=>({z,pts:fleetSection(D,z).pts}));
   P.paint.push(loftGeo(st,lot));
   // greenhouse: glass loft sat on the belt; roof skin in paint over the high part, which gives the header its thickness
   const c0=zA+D.cab[0][0]*L, c1=zA+D.cab[D.cab.length-1][0]*L, NC=lot?6:far?10:18, gs=[], rs=[];
@@ -3202,14 +3206,22 @@ function fleetGeo(D,far){ const lot=far===2, key=D.id+(lot?'_lot':far?'_far':'')
     if(!far){ const bl=[]; for(let i=0;i<=10;i++){ const z=lerp(c0+.04,c1-.04,i/10), q=fleetCab(D,z); bl.push(V(sd*(q.gb+.006),q.b+.012,z)); } tube(P.black,bl,.012,20); } });
   { const q=fleetCab(D,c1-.01); bx(P.black,q.gb*2,.035,.1,0,q.b+.02,c1-.04); } // cowl gasket at the foot of the windscreen
   // wheel openings: black inner wheelhouse liners so the opening reads dark above the tire, then tires and wheels
-  D.axles.forEach(([az,r,tw])=>{ const Ro=r+.06; [1,-1].forEach(sd=>{ const sec=fleetSection(D,az), xi=Math.min(sec.hw-.06,D.track-tw/2-.05), w=sec.hw-.02-xi;
+  const axles=[]; // near level: each axle (both wheels) is one vertex-coloured mesh that spins about the axle line, so traffic wheels turn without extra draw calls
+  D.axles.forEach(([az,r,tw])=>{ const Ro=r+.06, A=[]; [1,-1].forEach(sd=>{ const sec=fleetSection(D,az), xi=Math.min(sec.hw-.06,D.track-tw/2-.05), w=sec.hw-.02-xi;
       at(P.black,new THREE.CylinderGeometry(Ro-.008,Ro-.008,w,far?10:18,1,true,0,Math.PI).rotateZ(Math.PI/2),sd*(xi+w/2),r*.97,az);
-      const tg=far?new THREE.CylinderGeometry(r,r,tw,lot?8:10):tireGeo(r,tw,20,false); tg.rotateZ(Math.PI/2); tg.translate(sd*D.track,r,az); P.tire.push(tg);
-      at(P.rim,new THREE.CylinderGeometry(r*.68,r*.68,.02,far?10:20).rotateZ(Math.PI/2),sd*(D.track+tw/2-.035),r,az);
-      if(!far){ at(P.black,new THREE.CylinderGeometry(r*.2,r*.2,.03,10).rotateZ(Math.PI/2),sd*(D.track+tw/2-.02),r,az); // centre cap
-        for(let k=0;k<6;k++){ const a=k/6*Math.PI*2; at(P.black,new THREE.BoxGeometry(.012,r*.18,r*.06),sd*(D.track+tw/2-.024),r+Math.cos(a)*r*.44,az+Math.sin(a)*r*.44,a); } } }); }); // six vents in the steel wheel
+      if(far){ const tg=new THREE.CylinderGeometry(r,r,tw,lot?8:10); tg.rotateZ(Math.PI/2); tg.translate(sd*D.track,r,az); P.tire.push(tg);
+        at(P.rim,new THREE.CylinderGeometry(r*.68,r*.68,.02,10).rotateZ(Math.PI/2),sd*(D.track+tw/2-.035),r,az); return; }
+      const hx=sd*(D.track+tw/2), put=(g,hex,x,y,z,rx)=>{ if(rx) g.rotateX(rx); g.translate(x,y,z); A.push(geoTint(g,hex)); };
+      put(tireGeo(r,tw,20,false).rotateZ(Math.PI/2),0x0c0c0d,sd*D.track,0,0);
+      put(new THREE.CylinderGeometry(r*.68,r*.68,.02,20).rotateZ(Math.PI/2),0x9ea4ac,hx-sd*.035,0,0);
+      put(new THREE.CylinderGeometry(r*.2,r*.2,.03,10).rotateZ(Math.PI/2),0x16171a,hx-sd*.02,0,0); // centre cap
+      for(let k=0;k<6;k++){ const a=k/6*Math.PI*2; put(new THREE.BoxGeometry(.012,r*.18,r*.06),0x0b0c0e,hx-sd*.024,Math.cos(a)*r*.44,Math.sin(a)*r*.44,a); } }); // six vents in the steel wheel
+    if(A.length){ const g=mergeGeos(A); g.computeBoundingSphere(); g.userData.shared=true; axles.push({geo:g,y:r,z:az}); } });
   // lamps: recessed housing -> reflector -> emitter -> lens; tail cluster with a lit element inside a dark border
-  const Lm=D.lamp; [1,-1].forEach(sd=>{
+  const Lm=D.lamp, back=(x,y0,y1,front)=>{ for(let d=0;d<.25;d+=.004){ const q=fleetSection(D,front?zB-d:zA+d); if(x<=q.hw-.012&&y1<=q.deck-.012&&y0>=q.lo+.005) return d; } return .25; }; // setback onto the rounded end
+  const hB=back(Lm.hx+Lm.hw/2,Lm.hy-Lm.hh/2,Lm.hy+Lm.hh/2,true), tB=back(Lm.tx+Lm.tw/2,Lm.ty-Lm.th/2,Lm.ty+Lm.th/2,false), gB=back(D.grille[0]/2,D.grille[2]-D.grille[1]/2,D.grille[2]+D.grille[1]/2,true);
+  zB-=hB; zA+=tB; // lamp, grille and shut-line stations: the end caps sit inside the rounding now
+  [1,-1].forEach(sd=>{
     bx(P.black,Lm.hw,Lm.hh,.07,sd*Lm.hx,Lm.hy,zB-.025);
     if(!far){ bx(P.rim,Lm.hw-.03,Lm.hh-.03,.01,sd*Lm.hx,Lm.hy,zB+.012); [-.07,.06].forEach(o=>at(P.head,new THREE.CircleGeometry(.034,14),sd*(Lm.hx+o),Lm.hy-.008,zB+.019));
       bx(P.head,Lm.hw-.05,.014,.01,sd*Lm.hx,Lm.hy+Lm.hh/2-.025,zB+.02); bx(P.lens,Lm.hw-.006,Lm.hh-.006,.014,sd*Lm.hx,Lm.hy,zB+.03); }
@@ -3217,7 +3229,7 @@ function fleetGeo(D,far){ const lot=far===2, key=D.id+(lot?'_lot':far?'_far':'')
     bx(P.black,Lm.tw,Lm.th,.06,sd*Lm.tx,Lm.ty,zA+.02);
     bx(P.tail,Lm.tw-.05,Lm.th*.55,.02,sd*Lm.tx,Lm.ty+Lm.th*.1,zA-.015);
     if(!far){ bx(P.lens,Lm.tw-.006,Lm.th-.006,.012,sd*Lm.tx,Lm.ty,zA-.03); bx(P.rim,Lm.tw-.06,Lm.th*.18,.01,sd*Lm.tx,Lm.ty-Lm.th*.3,zA-.012); } }); // reverse lamp under the tail element
-  const G=D.grille; bx(P.black,G[0],G[1],.04,0,G[2],zB+.005);
+  const G=D.grille; bx(P.black,G[0],G[1],.04,0,G[2],zB+hB-gB+.005);
   const rs0=fleetSection(D,zA+.02); bx(P.black,.52,.12,.02,0,rs0.lo+.2,zA-.005); // rear plate recess
   if(!far){ bx(P.black,rs0.hw*1.8,.008,.012,0,Lm.ty+Lm.th/2+.04,zA-.004); bx(P.black,rs0.hw*1.9,.008,.012,0,rs0.lo+.32,zA-.004); // hatch shut line, bumper split
     const fs=fleetSection(D,zB-.02); bx(P.black,fs.hw*1.8,.008,.012,0,G[2]-G[1]/2-.06,zB+.004); // front bumper split
@@ -3229,7 +3241,7 @@ function fleetGeo(D,far){ const lot=far===2, key=D.id+(lot?'_lot':far?'_far':'')
   const tint=(arr,c)=>arr.forEach(g=>{ const n=g.attributes.position.count, a=new Float32Array(n*3); for(let i=0;i<n;i++){ a[i*3]=c.r; a[i*3+1]=c.g; a[i*3+2]=c.b; } g.setAttribute('color',new THREE.BufferAttribute(a,3)); });
   tint(P.head,headM.color); tint(P.tail,tailM.color); P.lamp=P.head.concat(P.tail); delete P.head; delete P.tail; // head and tail emitters: one unlit vertex-coloured mesh, one draw call
   const out={}; Object.keys(P).forEach(k=>{ if(P[k].length){ const g=mergeGeos(P[k]); g.computeBoundingSphere(); g.userData.shared=true; out[k]=g; } });
-  return FLEET_GEO[key]=out; }
+  out._axles=axles; return FLEET_GEO[key]=out; }
 // a parked lot: the far-level fleet as instanced meshes, two draw calls per design (paint with a per-car color, and the
 // dark parts: glass, trim and tires merged under the glass material), designs dealt round-robin
 function fleetParked(S,mats,cols,kinds){ kinds=kinds||['sedan','suv','hatch','pickup']; const paintM=new THREE.MeshStandardMaterial({color:0xffffff,metalness:.5,roughness:.3,envMapIntensity:1.1});
@@ -3237,16 +3249,22 @@ function fleetParked(S,mats,cols,kinds){ kinds=kinds||['sedan','suv','hatch','pi
     const dark=FLEET_GEO[key]||(FLEET_GEO[key]=(()=>{ const g=mergeGeos(['glass','black','tire'].filter(n=>G[n]).map(n=>G[n].clone())); g.userData.shared=true; return g; })());
     const pm=new THREE.InstancedMesh(G.paint,paintM,idx.length), dm=new THREE.InstancedMesh(dark,trafficGlassM,idx.length);
     idx.forEach((i,j)=>{ pm.setMatrixAt(j,mats[i]); dm.setMatrixAt(j,mats[i]); pm.setColorAt(j,cols[i]); }); S.add(pm); S.add(dm); }); }
+function geoTint(g,hex){ const c=new THREE.Color(hex), n=g.attributes.position.count, a=new Float32Array(n*3); for(let i=0;i<n;i++){ a[i*3]=c.r; a[i*3+1]=c.g; a[i*3+2]=c.b; } g.setAttribute('color',new THREE.BufferAttribute(a,3)); return g; }
+const FLEET_WHEEL_M=new THREE.MeshStandardMaterial({vertexColors:true,metalness:.45,roughness:.55});
 function fleetPaint(color){ return FLEET_PAINT[color]||(FLEET_PAINT[color]=Object.assign(new THREE.MeshStandardMaterial({color,metalness:.5,roughness:.3,envMapIntensity:1.1}),{userData:{shared:true}})); }
 function buildTrafficCar(color,kind){
   const id=kind||FLEET_PICK[FLEET_N++%FLEET_PICK.length], D=FLEET.find(d=>d.id===id), g=new THREE.Group(), paint=fleetPaint(color);
   const M={paint,glass:trafficGlassM,black:blackM,lamp:FLEET_LAMP_M,lens:LENS_M,tire:tireM,rim:TRAFFIC_RIM_M};
-  const lvl=far=>{ const o=new THREE.Group(), G=fleetGeo(D,far); Object.keys(G).forEach(k=>o.add(new THREE.Mesh(G[k],M[k]))); return o; };
+  const wheels=[], lvl=far=>{ const o=new THREE.Group(), G=fleetGeo(D,far); Object.keys(G).forEach(k=>{ if(k[0]!=='_') o.add(new THREE.Mesh(G[k],M[k])); });
+    (G._axles||[]).forEach(a=>{ const w=new THREE.Mesh(a.geo,FLEET_WHEEL_M); w.position.set(0,a.y,a.z); o.add(w); wheels.push(w); }); return o; }; // spun by poseTraffic via rotation.x
   const lod=new THREE.LOD(); lod.addLevel(lvl(false),0); lod.addLevel(lvl(true),PHONE?24:34); g.add(lod);
-  const Lm=D.lamp; [[Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[-Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9],[-Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9]].forEach(a=>{ const s=glowSprite(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); });
+  const Lm=D.lamp, tails=[]; [[Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[-Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9],[-Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9]].forEach((a,i)=>{ const s=glowSprite(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); if(i>1) tails.push(s); });
   g.add(shadowPlane(2.5,D.L+.9)); rigLights(g,null,true);
-  return {group:g,wheels:[],design:D.id};
+  return {group:g,wheels,tails,brake:0,design:D.id};
 }
+// brake lamps for traffic: the tail glow swells while the car is shedding speed (lights, crossings, a racer cutting in)
+function trafficBrake(o,dt){ const m=o.m; if(!m||!m.tails||!(dt>0)) return; const pv=o._bv===undefined?o.v:o._bv, dec=(pv-o.v)/dt; o._bv=o.v;
+  m.brake+=(((dec>1.2||Math.abs(o.v)<.5)?1:0)-m.brake)*Math.min(1,dt*8); const sc=.9*(1+.85*m.brake); m.tails[0].scale.setScalar(sc); m.tails[1].scale.setScalar(sc); }
 
 const UP=new THREE.Vector3(0,1,0);
 /* makeTrack(pts,W,H,o): o.up = one up vector per point (vertical loops: the road's up rolls over the top, R = T x U, and the
@@ -4068,7 +4086,7 @@ function buildBlvd(){
   let sigT=0;
   function update(dt){
     amb.forEach(o=>{ o.z+=o.v*dt; if(o.z<ZMIN) o.z=ZMAX; if(o.z>ZMAX) o.z=ZMIN; const y=exY(o.z);
-      o.m.group.position.set(o.x,y,o.z); o.m.group.rotation.x=-Math.atan((exY(o.z+1)-exY(o.z-1))/2); o.m.wheels.forEach(w=>w.rotation.x+=Math.abs(o.v)*dt/.34); });
+      o.m.group.position.set(o.x,y,o.z); o.m.group.rotation.x=-Math.atan((exY(o.z+1)-exY(o.z-1))/2); o.m.wheels.forEach(w=>w.rotation.x+=Math.abs(o.v)*dt/.34); trafficBrake(o,dt); });
     sigT=(sigT+dt)%26; const ph=sigT<16?'g':(sigT<19?'y':'r');
     ['r','y','g'].forEach(c=>lampMats[c].forEach(m=>m.color.setHex(c===ph?(c==='r'?0xff2a2a:c==='y'?0xffb020:0x3cff8a):0x1a1a1a)));
   }
@@ -4115,6 +4133,22 @@ function ribbonF(tr,S,mat,fn,vScale){
   const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); g.setIndex(idx); g.computeVertexNormals();
   const m=new THREE.Mesh(g,mat); S.add(m); return m;
 }
+/* shop interiors behind the glass (build-retrofuturistic-3d-worlds: "put objects just inside visible shop windows"):
+   the storefront strip's lit interior (its emissive map: shelves, bottles, counters in silhouette) is looked up along
+   the view ray into a room 0.9 m deep, so the shelves slide behind the mullions and the reveal as you drive past
+   instead of being painted on the glass. The unshifted texel masks it to the window openings; grazing views darken
+   toward the side wall. Storefront UVs: u = metres/16 along the face, one 4.2 m row = 0.25 v. One program. */
+function storeDepth(m){ m.onBeforeCompile=sh=>{
+    sh.vertexShader='varying vec3 vSfP; varying vec3 vSfN;\n'+sh.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\n  vSfP=(modelMatrix*vec4(transformed,1.)).xyz; vSfN=normalize(mat3(modelMatrix)*objectNormal);');
+    sh.fragmentShader='varying vec3 vSfP; varying vec3 vSfN;\n'+sh.fragmentShader.replace('#include <emissivemap_fragment>',`#ifdef USE_EMISSIVEMAP
+  { vec3 sN=normalize(vSfN), sT=normalize(cross(vec3(0.,1.,0.),sN)), sV=normalize(vSfP-cameraPosition);
+    float vn=max(-dot(sV,sN),.2); vec2 off=vec2(dot(sV,sT),sV.y)/vn*.9;
+    float row=floor(vUv.y*4.); vec2 pu=vec2(vUv.x+off.x/16.,clamp(vUv.y+off.y*.0595,row*.25+.004,row*.25+.246));
+    vec3 e0=emissiveMapTexelToLinear(texture2D(emissiveMap,vUv)).rgb, e1=emissiveMapTexelToLinear(texture2D(emissiveMap,pu)).rgb;
+    float inWin=smoothstep(.004,.03,max(e0.r,max(e0.g,e0.b))+max(e1.r,max(e1.g,e1.b))*.15);
+    totalEmissiveRadiance*=mix(e0,e1*.72,inWin)*(1.-.4*smoothstep(.15,.9,abs(off.x))); }
+  #endif`); };
+  m.customProgramCacheKey=()=>'storeDepth'; return m; }
 /* precast jersey barrier run (MengTo/Skills build-retrofuturistic-3d-worlds: "give the foreground barrier an actual
    footprint, interlocking units, top caps, uneven chips"). Replaces the 0.85 m vertical ribbon: an F-shape section
    (0.61 m base, 0.15 m cap, 0.81 m tall, 75 mm reveal at the road), cast in 3.8 m units with a 3 cm joint and closed
@@ -4467,7 +4501,7 @@ function buildCity(C){
     if(!em){ g.fillStyle='#2b2d33'; g.fillRect(0,0,512,22); g.fillStyle='#4a4e57'; g.fillRect(0,22,512,3); } }; // signband + ledge
   const storeTex=(em)=>CT(canvasTex(512,512,(g)=>{ for(let k=0;k<4;k++){ g.save(); g.translate(0,k*128); storeRow(g,em,k); g.restore(); } }),true);
   const RSTORE=rng(4417); // separate stream, so picking a shop kind doesn't reshuffle the city
-  FAC.store={mat:new THREE.MeshStandardMaterial({map:storeTex(false),emissive:0xffffff,emissiveMap:storeTex(true),emissiveIntensity:.8,roughness:.5,metalness:.1}),pos:[],nor:[],uv:[]};
+  FAC.store={mat:storeDepth(new THREE.MeshStandardMaterial({map:storeTex(false),emissive:0xffffff,emissiveMap:storeTex(true),emissiveIntensity:.8,roughness:.5,metalness:.1})),pos:[],nor:[],uv:[]};
   const SHOPS=['CHEESESTEAKS','HOAGIES','WATER ICE','SOFT PRETZELS','PIZZA','PHARMACY','SNEAKERS','PHONE REPAIR','DINER','HOTEL','TAVERN','RECORDS','DUMPLINGS','NOODLES','TEA HOUSE','BAKERY'];
   const SCOL=['#ff3b3b','#ffd23b','#6fe3ff','#ff6fd8','#f4f7ff','#7dff9a'];
   const atlas=CT(canvasTex(1024,256,(g)=>{ g.fillStyle='#07080a'; g.fillRect(0,0,1024,256); g.textAlign='center'; g.textBaseline='middle'; g.font='800 34px "Arial Narrow",Arial,sans-serif';
@@ -4987,7 +5021,7 @@ function buildCity(C){
     const cars=[0x2a2f38,0x9aa1ab,0x5a1a1a,0x1c2f4a,0xd8dade,0x3b3b3b].map((c,i)=>{ const m=buildTrafficCar(c); m.group.rotation.y=-Math.PI/2; S.add(m.group);
       return {m,i:5+i*220,v:17+R_()*8,lane:[-3.6,3.6][i%2]}; });
     EXTRA.push(dt=>cars.forEach(o=>{ o.i+=o.v*dt; if(o.i>dtr.N-5) o.i=4; const k=Math.floor(o.i), p=dtr.pts[k], r=dtr.R[k];
-      o.m.group.position.set(p.x+r.x*o.lane,p.y,p.z+r.z*o.lane); o.m.wheels.forEach(w=>w.rotation.x+=o.v*dt/.34); }));
+      o.m.group.position.set(p.x+r.x*o.lane,p.y,p.z+r.z*o.lane); o.m.wheels.forEach(w=>w.rotation.x+=o.v*dt/.34); trafficBrake(o,dt); }));
   }
 
   function arenaDress(){
@@ -9607,7 +9641,7 @@ function poseRacer(r,dt){
   if(r.rig&&r.rig.flames) r.rig.flames.forEach(fl=>{ fl.visible=!!r.nosOn; if(r.nosOn) fl.scale.set(1,1,.75+Math.random()*.6); });
   updateTrail(r);
 }
-function poseTraffic(o,dt){ poseAt(o.m.group,o.dist,o.x,0,0); o.m.wheels.forEach(w=>w.rotation.x+=o.v*dt/.34); }
+function poseTraffic(o,dt){ poseAt(o.m.group,o.dist,o.x,0,0); o.m.wheels.forEach(w=>w.rotation.x+=o.v*dt/.34); trafficBrake(o,dt); }
 
 /* ---------------- GHOST REPLAY (best run per event, stored on this device) ---------------- */
 let ghostRec=[], ghostData=null, ghostCar=null, ghostIdx=0;

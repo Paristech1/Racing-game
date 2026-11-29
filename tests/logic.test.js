@@ -328,6 +328,17 @@ describe('kfCR', () => {
     const mid = kfCR(keys, 0.5);
     assert.ok(mid > 0 && mid < 10);
   });
+  it('does not bulge past a local extremum (shape-preserving)', () => {
+    const keys = [[0, 0.9], [1, 1.1], [1.4, 1.1], [3, 0.6]];
+    for (let z = 0; z <= 3; z += 0.01) assert.ok(kfCR(keys, z) <= 1.1 + 1e-9, `overshoot at z=${z}`);
+    const flat = [[0, 1], [1, 1], [2, 1]];
+    assert.equal(kfCR(flat, 1.5), 1);
+  });
+  it('stays monotone between monotone keys with uneven spacing', () => {
+    const keys = [[0, 0], [0.1, 0.5], [2, 0.6], [2.2, 3]];
+    let prev = -Infinity;
+    for (let z = 0; z <= 2.2; z += 0.005) { const v = kfCR(keys, z); assert.ok(v >= prev - 1e-9); prev = v; }
+  });
 });
 
 describe('makeTrack / frame', () => {

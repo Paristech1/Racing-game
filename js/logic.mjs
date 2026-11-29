@@ -148,23 +148,14 @@ export function scorePickup(r, p, P, s0, L) {
   return val - det * (1.1 - P.risk * 0.35);
 }
 
-export function kfCR(keys, z) {
-  let i = 0;
-  while (i < keys.length - 2 && z > keys[i + 1][0]) i++;
-  const p0 = keys[Math.max(0, i - 1)];
-  const p1 = keys[i];
-  const p2 = keys[i + 1];
-  const p3 = keys[Math.min(keys.length - 1, i + 2)];
-  const t = clamp((z - p1[0]) / (p2[0] - p1[0]), 0, 1);
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return (
-    0.5 *
-    (2 * p1[1] +
-      (-p0[1] + p2[1]) * t +
-      (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
-      (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
-  );
+/** Shape-preserving cubic (Fritsch-Carlson PCHIP): passes every key, never overshoots between them. */
+export function kfCR(keys,z){ // shape-preserving cubic (Fritsch-Carlson PCHIP) through [z,value] keys: no bulge past a local extremum
+  const n=keys.length; let i=0; while(i<n-2&&z>keys[i+1][0]) i++;
+  const p1=keys[i], p2=keys[i+1], h=p2[0]-p1[0], t=clamp((z-p1[0])/h,0,1), t2=t*t, t3=t2*t;
+  const tan=j=>{ if(j<=0||j>=n-1){ const a=keys[j<=0?0:n-2], b=keys[j<=0?1:n-1]; return .5*(b[1]-a[1])/(b[0]-a[0]); }
+    const h0=keys[j][0]-keys[j-1][0], h1=keys[j+1][0]-keys[j][0], d0=(keys[j][1]-keys[j-1][1])/h0, d1=(keys[j+1][1]-keys[j][1])/h1;
+    if(d0*d1<=0) return 0; const w1=2*h1+h0, w2=h1+2*h0; return (w1+w2)/(w1/d0+w2/d1); };
+  return (2*t3-3*t2+1)*p1[1]+(t3-2*t2+t)*h*tan(i)+(3*t2-2*t3)*p2[1]+(t3-t2)*h*tan(i+1);
 }
 
 export class Vec3 {

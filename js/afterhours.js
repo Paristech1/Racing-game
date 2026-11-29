@@ -728,7 +728,13 @@ const WETMAPS=(()=>{ const N=256, hgt=new Float32Array(N*N), rnd=rng(77);
   const t=c=>{ const x=new THREE.CanvasTexture(c); x.wrapS=x.wrapT=THREE.RepeatWrapping; x.anisotropy=4; return x; };
   return {rough:t(rough),dry:t(dry),normal:t(nrm)};
 })();
-function wetRoad(m){ m.roughnessMap=LOOK.wet?WETMAPS.rough:WETMAPS.dry; m.normalMap=WETMAPS.normal; m.normalScale=new THREE.Vector2(.35,.35); m.userData.baseRough=m.roughness; LOOK.roadMats.push(m);
+/* wetRoad(m, lanes): lanes (the number of traffic lanes across a ribbon whose uv.x runs kerb to kerb) turns on the
+   surface-coordinate pass from MengTo/Skills build-retrofuturistic-3d-worlds ("put aggregate, repairs, drain channels and
+   wheel tracks in surface coordinates; make the road crown feed water toward gutters"): rubbered-in wheel paths in every
+   lane (darker, polished when dry, squeezed clear of water when wet), a crowned section that sheds water into a standing
+   strip along each gutter, and raised aggregate that catches grazing light near the camera. One define per lane count,
+   so it costs a program per variant, no textures and no draw calls. */
+function wetRoad(m,lanes){ if(lanes) m.defines=Object.assign({},m.defines||{},{WET_LANES:lanes.toFixed(1)}); m.roughnessMap=LOOK.wet?WETMAPS.rough:WETMAPS.dry; m.normalMap=WETMAPS.normal; m.normalScale=new THREE.Vector2(.35,.35); m.userData.baseRough=m.roughness; LOOK.roadMats.push(m);
   m.onBeforeCompile=WETFX.obc; m.customProgramCacheKey=WETFX.key; return m; }
 /* WET ROAD SHADER (threejs-shaders: onBeforeCompile on every wetRoad() material). Technique notes from Threejs-Punk
    (Mancini & Sunag): procedural rain-ripple normals in world XZ, reflection strength driven by (1 - roughness), and a
@@ -741,8 +747,8 @@ function wetRoad(m){ m.roughnessMap=LOOK.wet?WETMAPS.rough:WETMAPS.dry; m.normal
 const WETFX=(()=>{ const N=PHONE?8:16, CARS_N=4;
   const uWL={value:Array.from({length:N},()=>new THREE.Vector4())}, uWC={value:Array.from({length:N},()=>new THREE.Vector3())};
   const uWetK={value:0}, uWetT={value:0}, uWetS={value:2.8}, uWetTune={value:new THREE.Vector4(1000,200,.5,.3)}; // asphalt lobe width, asphalt lobe length, fresnel cap, env-reflection keep
-  const vert=['varying vec3 vWetP;','#include <project_vertex>\n  { vec4 wp4=vec4(transformed,1.0);\n  #ifdef USE_INSTANCING\n  wp4=instanceMatrix*wp4;\n  #endif\n  vWetP=(modelMatrix*wp4).xyz; }'];
-  const pars=`#define WET_N ${N}\n${PHONE?'#define WET_LITE\n':''}varying vec3 vWetP; uniform float uWetK,uWetT,uWetS; uniform vec4 uWetTune,uWL[WET_N]; uniform vec3 uWC[WET_N];
+  const vert=['varying vec3 vWetP; varying vec2 vWetUV;','#include <project_vertex>\n  vWetUV=uv;\n  { vec4 wp4=vec4(transformed,1.0);\n  #ifdef USE_INSTANCING\n  wp4=instanceMatrix*wp4;\n  #endif\n  vWetP=(modelMatrix*wp4).xyz; }'];
+  const pars=`#define WET_N ${N}\n${PHONE?'#define WET_LITE\n':''}varying vec3 vWetP; varying vec2 vWetUV; uniform float uWetK,uWetT,uWetS; uniform vec4 uWetTune,uWL[WET_N]; uniform vec3 uWC[WET_N];
 vec2 wH22(vec2 p){ vec3 p3=fract(p.xyx*vec3(.1031,.1030,.0973)); p3+=dot(p3,p3.yzx+19.19); return fract((p3.xx+p3.yz)*p3.zy); }
 float wH12(vec2 p){ vec3 p3=fract(p.xyx*.1031); p3+=dot(p3,p3.yzx+19.19); return fract((p3.x+p3.y)*p3.z); }
 vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings, 3x3 cells (port of Threejs-Punk rainRipples.js)
@@ -751,11 +757,22 @@ vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings
     c+=v/max(length(v),1e-4)*((b-a)/.02)*(1.-tt)*(1.-tt)*.5; }
   return c/9.; }
 `;
-  const darken='#include <roughnessmap_fragment>\n  float wetPud=0.;\n  #ifdef USE_ROUGHNESSMAP\n  wetPud=uWetK*(1.-smoothstep(.12,.42,texelRoughness.g));\n  #endif\n  diffuseColor.rgb*=1.-uWetK*(.32+.38*wetPud);';
+  const darken=`#include <roughnessmap_fragment>\n  float wetPud=0.;\n  #ifdef USE_ROUGHNESSMAP\n  wetPud=uWetK*(1.-smoothstep(.12,.42,texelRoughness.g));\n  #endif
+  #ifdef WET_LANES
+  float wU=vWetUV.x, wEdge=min(wU,1.-wU), wGut=1.-smoothstep(.0,.07,wEdge), wLf=fract(wU*WET_LANES), wTrk=(1.-smoothstep(.022,.08,min(abs(wLf-.29),abs(wLf-.71))))*step(.06,wEdge);
+  roughnessFactor*=1.-.22*wTrk; diffuseColor.rgb*=1.-.08*wTrk; // rubbered-in wheel paths: darker and polished
+  wetPud=uWetK*clamp(wetPud*(1.-.7*wTrk)+wGut*.9+(1.-smoothstep(.0,.28,wEdge))*.3*wetPud,0.,1.); // the crown sheds water toward the gutters; tires squeeze the wheel paths
+  roughnessFactor=mix(roughnessFactor,.05,uWetK*wGut*.85);
+  #endif
+  diffuseColor.rgb*=1.-uWetK*(.32+.38*wetPud);`;
   const ripple=`#include <normal_fragment_maps>
   float wetD=length(vWetP-cameraPosition);
   #ifndef WET_LITE
   if(uWetK>.5){ float rf=1.-smoothstep(9.,30.,wetD); if(rf>0.){ vec2 rp=wRipple(vWetP.xz*2.4,uWetT*3.)*rf*(.4+.6*wetPud); normal=normalize(normal+(viewMatrix*vec4(rp.x,0.,rp.y,0.)).xyz*.07); } }
+  #endif
+  #ifdef WET_LANES
+  { float ag=1.-smoothstep(3.,11.,wetD); if(ag>0.){ vec2 cell=floor(vWetP.xz*40.); vec2 h=wH22(cell)-.5; float tip=step(.8,wH12(cell+7.31)); // raised aggregate: a few stones per 10 cm catch grazing light
+    normal=normalize(normal+(viewMatrix*vec4(h.x,0.,h.y,0.)).xyz*(.22*tip+.05)*ag); } }
   #endif`;
   const streaks=`#include <lights_fragment_end>
   if(uWetK>.5){
@@ -953,7 +970,28 @@ const rotorM=new THREE.MeshStandardMaterial({map:CARTEX.rotor,metalness:.85,roug
 const trimM=new THREE.MeshStandardMaterial({color:0x050506,metalness:.2,roughness:.25}), chromeTrimM=new THREE.MeshStandardMaterial({color:0xdfe4ea,metalness:1,roughness:.1});
 const carbonM=new THREE.MeshStandardMaterial({map:CARTEX.carbon,metalness:.45,roughness:.28,envMapIntensity:1.1});
 const gapM=new THREE.MeshBasicMaterial({color:0x020203}), lensM=new THREE.MeshStandardMaterial({color:0x0b0e13,metalness:.9,roughness:.08}), exhM=new THREE.MeshStandardMaterial({color:0xb8bec6,metalness:1,roughness:.18});
-const TIRE_GEO=new THREE.CylinderGeometry(.37,.37,.3,32), ROTOR_GEO=new THREE.CylinderGeometry(.25,.25,.024,28), BARREL_GEO=new THREE.CylinderGeometry(.275,.275,.2,24,1,true);
+/* tire (model-procedural-3d-cars: "give the tires a sidewall and a rounded shoulder"): a lathed section with a bead,
+   a sidewall that bulges past the rim flange, a rounded shoulder and a tread crown cut by four circumferential grooves.
+   Open in the middle so the rotor and the caliper on the upright show through the spokes. Groups keep the old
+   [tread, side, side] material array: group 0 tread, 1 outer (+y) sidewall, 2 inner sidewall; sidewall UVs are the
+   cylinder-cap disc mapping the CARTEX.side lettering was drawn for. Axis is Y like the CylinderGeometry it replaces. */
+function tireGeo(R,Wd,seg,grooves){ const hw=Wd/2, rb=R*.735, pos=[], uv=[], nor=[], idx=[], groups=[];
+  const side=[[rb,hw*.94],[R*.80,hw*1.02],[R*.875,hw*1.045],[R*.935,hw*1.01],[R*.97,hw*.93],[R*.99,hw*.8]]; // bead -> sidewall bulge -> shoulder
+  const crown=[]; const gz=grooves?[-.56,-.19,.19,.56]:[]; const NC=grooves?28:6;
+  for(let i=0;i<=NC;i++){ const y=-hw*.8+hw*1.6*i/NC; let r=R*(1-.012*Math.pow(y/(hw*.8),2)); gz.forEach(g=>{ const d=Math.abs(y-g*hw)/(hw*.07); if(d<1) r-=R*.024*(1-d*d); }); crown.push([r,y]); }
+  const prof=side.slice().reverse().map(([r,y])=>[r,-y]).concat(crown.slice(1,-1)).concat(side.map(([r,y])=>[r,y])); // -y bead ... crown ... +y bead
+  const P=prof.length, nS=side.length;
+  for(let i=0;i<P;i++){ const [r,y]=prof[i], a=prof[Math.max(0,i-1)], b=prof[Math.min(P-1,i+1)], dr=b[0]-a[0], dy=b[1]-a[1], l=Math.hypot(dr,dy)||1; // profile normal: (dy,-dr) in (r,y), pointing out
+    for(let j=0;j<=seg;j++){ const th=j/seg*Math.PI*2, c=Math.cos(th), s2=Math.sin(th);
+      pos.push(r*s2,y,r*c); nor.push(dy/l*s2,-dr/l,dy/l*c);
+      const sideV=i<nS||i>=P-nS; uv.push(sideV?.5+r/R*.5*c:j/seg, sideV?.5+(y>0?1:-1)*r/R*.5*s2:(y+hw)/Wd); } }
+  const quad=(i)=>{ const out=[]; for(let j=0;j<seg;j++){ const a=i*(seg+1)+j, b=a+seg+1; out.push(a,a+1,b,b,a+1,b+1); } /* wound so the outside faces out */ return out; };
+  const tri=[[],[],[]]; for(let i=0;i<P-1;i++){ const g=i<nS-1?2:i>=P-nS?1:0; tri[g].push(...quad(i)); }
+  let st=0; tri.forEach((t,g)=>{ idx.push(...t); groups.push([st,t.length,g]); st+=t.length; });
+  const geo=new THREE.BufferGeometry(); geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); geo.setAttribute('normal',new THREE.Float32BufferAttribute(nor,3)); geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); geo.setIndex(idx);
+  groups.forEach(([s0,c,g])=>geo.addGroup(s0,c,g)); geo.userData.shared=true; return geo; }
+const TIRE_GEO=tireGeo(.37,.3,PHONE_TIER?32:48,true), TIRE_GEO_LOD=tireGeo(.37,.3,32,false), // rivals (buildCar lod) get the grooveless 1k-triangle tire
+  WHEELHOUSE_GEO=new THREE.CircleGeometry(.275,24).rotateY(Math.PI/2), ROTOR_GEO=new THREE.CylinderGeometry(.25,.25,.024,28), BARREL_GEO=new THREE.CylinderGeometry(.275,.275,.2,24,1,true);
 // Wisp 07 tire: lathed profile with rounded shoulders (threejs-geometry: LatheGeometry), far more segments than TIRE_GEO
 let WISP_TIRE=null; function wispTireGeo(){ if(WISP_TIRE) return WISP_TIRE; const p=[];
   [[.262,-.15],[.3,-.152],[.34,-.148],[.358,-.138],[.367,-.12],[.37,-.09],[.37,.09],[.367,.12],[.358,.138],[.34,.148],[.3,.152],[.262,.15]].forEach(([r,y])=>p.push(new THREE.Vector2(r,y)));
@@ -1056,17 +1094,19 @@ function mergeByMaterial(group){
    computeVertexNormals), TubeGeometry along Catmull-Rom curves for the light signatures, ExtrudeGeometry for the
    airfoil wing, splitter and intakes, a CanvasTexture carbon weave under a clear coat, and a fresnel rim injected
    into the physical paint with onBeforeCompile so the silhouette still reads at night. */
-function kfCR(keys,z){ // Catmull-Rom through [z,value] keys
-  let i=0; while(i<keys.length-2&&z>keys[i+1][0]) i++;
-  const p0=keys[Math.max(0,i-1)],p1=keys[i],p2=keys[i+1],p3=keys[Math.min(keys.length-1,i+2)];
-  const t=clamp((z-p1[0])/(p2[0]-p1[0]),0,1), t2=t*t, t3=t2*t;
-  return .5*(2*p1[1]+(-p0[1]+p2[1])*t+(2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*t2+(-p0[1]+3*p1[1]-3*p2[1]+p3[1])*t3);
+function kfCR(keys,z){ // shape-preserving cubic (Fritsch-Carlson PCHIP) through [z,value] keys: no bulge past a local extremum
+  const n=keys.length; let i=0; while(i<n-2&&z>keys[i+1][0]) i++;
+  const p1=keys[i], p2=keys[i+1], h=p2[0]-p1[0], t=clamp((z-p1[0])/h,0,1), t2=t*t, t3=t2*t;
+  const tan=j=>{ if(j<=0||j>=n-1){ const a=keys[j<=0?0:n-2], b=keys[j<=0?1:n-1]; return .5*(b[1]-a[1])/(b[0]-a[0]); }
+    const h0=keys[j][0]-keys[j-1][0], h1=keys[j+1][0]-keys[j][0], d0=(keys[j][1]-keys[j-1][1])/h0, d1=(keys[j+1][1]-keys[j][1])/h1;
+    if(d0*d1<=0) return 0; const w1=2*h1+h0, w2=h1+2*h0; return (w1+w2)/(w1/d0+w2/d1); };
+  return (2*t3-3*t2+1)*p1[1]+(t3-2*t2+t)*h*tan(i)+(3*t2-2*t3)*p2[1]+(t3-t2)*h*tan(i+1);
 }
 // sweep a half cross-section (bottom-center → top-center, mirrored) through stations along z; capped ends
 function refineSection(pts){ const out=[]; for(let i=0;i<pts.length;i++){ out.push(pts[i]); if(i===pts.length-1) break;
     const a=pts[Math.max(0,i-1)], b=pts[i], c=pts[i+1], d=pts[Math.min(pts.length-1,i+2)];
     out.push([(-a[0]+9*b[0]+9*c[0]-d[0])/16,(-a[1]+9*b[1]+9*c[1]-d[1])/16]); } return out; } // Catmull-Rom at t=.5
-function loftGeo(stations){ if(CAR_BODY_DETAIL>1&&stations.length&&stations[0].pts.length<24) stations=stations.map(st=>({z:st.z,pts:refineSection(st.pts)}));
+function loftGeo(stations,raw){ if(!raw&&CAR_BODY_DETAIL>1&&stations.length&&stations[0].pts.length<24) stations=stations.map(st=>({z:st.z,pts:refineSection(st.pts)}));
   const S=stations.length, m=stations[0].pts.length, n=2*(m-1), pos=[], uv=[], idx=[];
   const ring=st=>st.pts.concat(st.pts.slice(1,-1).reverse().map(([x,y])=>[-x,y]));
   stations.forEach((st,i)=>{ ring(st).forEach(([x,y],j)=>{ pos.push(x,y,st.z); uv.push(j/n,i/(S-1)); }); });
@@ -3058,12 +3098,13 @@ function buildCar(def,opts){
     const holder=new THREE.Group(); holder.position.set(x,wr,z); g.add(holder);
     const spin=new THREE.Group(); spin.scale.setScalar(sc); holder.add(spin);
     const openTire=cid==='wisp'||cid==='autobahn'; // open-faced tire: the rotor and caliper show between the spokes
-    const tire=new THREE.Mesh(openTire?wispTireGeo():TIRE_GEO,openTire?tireTreadM:[tireTreadM,tireSideM,tireSideM]); tire.rotation.z=Math.PI/2; spin.add(tire);
+    const tire=new THREE.Mesh(openTire?wispTireGeo():opts&&opts.lod?TIRE_GEO_LOD:TIRE_GEO,openTire?tireTreadM:[tireTreadM,tireSideM,tireSideM]); tire.rotation.z=Math.PI/2; spin.add(tire);
     if(cid==='wisp'){ // the lime sidewall from the reference, on the outer face of the tire
       const sx=Math.sign(x), band=new THREE.Mesh(WISP_BAND_GEO,WISP_LIME); band.rotation.y=Math.PI/2*sx; band.position.x=sx*.154; spin.add(band); }
     const side=Math.sign(x);
     const barrel=new THREE.Mesh(BARREL_GEO,barrelM); barrel.rotation.z=Math.PI/2; barrel.position.x=side*.05; spin.add(barrel);
     const rotor=new THREE.Mesh(ROTOR_GEO,[barrelM,rotorM,rotorM]); rotor.rotation.z=Math.PI/2; rotor.position.x=side*.02; spin.add(rotor);
+    if(!openTire){ const back=new THREE.Mesh(WHEELHOUSE_GEO,barrelM); back.position.x=side*-.05; back.rotation.y=side>0?0:Math.PI; spin.add(back); } // the tire is open now: close the barrel's inboard end so the spokes show the rotor, not the far wheel
     if(!['forged','six','wisp','abs','turbine','deep6','deep10'].includes((STREET[cid]||{}).wheel)){ const disc=new THREE.Mesh(new THREE.RingGeometry(.2,.27,28),rimM); disc.rotation.y=side*Math.PI/2; disc.position.x=side*.14; spin.add(disc); } // forged wheels are open between the spokes
     const lip=new THREE.Mesh(new THREE.TorusGeometry(.29,.025,6,28),def.rimLip?new THREE.MeshStandardMaterial({color:def.rimLip,roughness:.35,metalness:.3}):rimM); lip.rotation.y=Math.PI/2; lip.position.x=side*.155; spin.add(lip);
     wheelStyle(spin,side,(STREET[cid]||{}).wheel,rimM,def);
@@ -3080,7 +3121,11 @@ function buildCar(def,opts){
       const cg=WHEEL_GEO.wispCal||(WHEEL_GEO.wispCal=(()=>{ const sh=new THREE.Shape(); sh.absarc(0,0,.255,.55,1.45,false); sh.absarc(0,0,.175,1.45,.55,true);
         const g=new THREE.ExtrudeGeometry(sh,{depth:.06,bevelEnabled:true,bevelThickness:.012,bevelSize:.012,bevelSegments:3,curveSegments:16}); g.translate(0,0,-.03); g.rotateY(Math.PI/2); return g; })());
       const cal=new THREE.Mesh(cg,WISP_LIME); cal.position.x=side*.065; cal.scale.setScalar(sc); holder.add(cal); }
-    else { const cal=new THREE.Mesh(new THREE.BoxGeometry(.07,.2,.18),calM); cal.position.set(side*.06,.14*sc,-.06); holder.add(cal); }
+    else { // every other car: a two-piece fixed caliper on the upright (holder, not the spinning hub), an arc hugging the rotor with a bridge and two bolts
+      const cg=WHEEL_GEO.cal2||(WHEEL_GEO.cal2=(()=>{ const sh=new THREE.Shape(); sh.absarc(0,0,.262,.62,1.38,false); sh.absarc(0,0,.19,1.38,.62,true);
+        const a=new THREE.ExtrudeGeometry(sh,{depth:.05,bevelEnabled:true,bevelThickness:.01,bevelSize:.01,bevelSegments:2,curveSegments:12}); a.translate(0,0,-.025); a.rotateY(Math.PI/2);
+        const br=new THREE.BoxGeometry(.11,.03,.2).translate(0,.255,0).rotateX(-.57); return mergeGeos([a,br]); })());
+      const cal=new THREE.Mesh(cg,calM); cal.position.x=side*.065; cal.scale.setScalar(sc); holder.add(cal); }
     if(cid==='split'){ const k=new THREE.Mesh(new THREE.BoxGeometry(.02,.16,.03),chromeTrimM); k.position.x=side*.19; spin.add(k); const h=new THREE.Mesh(new THREE.CylinderGeometry(.045,.045,.03,8),chromeTrimM); h.rotation.z=Math.PI/2; h.position.x=side*.185; spin.add(h); } // knock-off spinner
     if(cid==='overload'){ const hr=new THREE.Mesh(new THREE.RingGeometry(.075,.1,24),new THREE.MeshBasicMaterial({color:def.accent,toneMapped:false,side:THREE.DoubleSide})); hr.rotation.y=side*Math.PI/2; hr.position.x=side*.19; spin.add(hr); } // lit motor ring
     const cam=(STREET[cid]||{}).camber; if(cam) holder.rotation.z=side*cam; // stance: tops of the wheels tucked in
@@ -3089,26 +3134,120 @@ function buildCar(def,opts){
   mergeByMaterial(g); wheels.forEach(w=>{ splitMulti(w); mergeByMaterial(w); }); // perf: tire/rotor material groups fold in with the rest of the wheel
   return {group:g,wheels,steers,paint,def};
 }
-// everyday traffic car: boxy, generic
-const trafficBodyGeo=new THREE.BoxGeometry(1.86,.72,4.5), trafficCabGeo=new THREE.BoxGeometry(1.62,.58,2.3), trafficWheelGeo=new THREE.CylinderGeometry(.34,.34,.26,14);
-const trafficGlassM=new THREE.MeshStandardMaterial({color:0x07090d,metalness:.9,roughness:.15});
-let TRAFFIC_WHEELS_GEO=null;
-function buildTrafficCar(color){
-  const g=new THREE.Group();
-  const m=new THREE.MeshStandardMaterial({color,metalness:.55,roughness:.35});
-  const b=new THREE.Mesh(trafficBodyGeo,m); b.position.y=.62; g.add(b);
-  const c=new THREE.Mesh(trafficCabGeo,trafficGlassM); c.position.set(0,1.26,-.25); g.add(c);
-  const hl=new THREE.Mesh(new THREE.BoxGeometry(1.5,.12,.05),headM); hl.position.set(0,.72,2.26); g.add(hl);
-  const tl=new THREE.Mesh(new THREE.BoxGeometry(1.6,.1,.05),tailM); tl.position.set(0,.8,-2.26); g.add(tl);
-  [[.6,.75,2.3,0xdfe9ff,1.3],[-.6,.75,2.3,0xdfe9ff,1.3],[.62,.8,-2.32,0xff2030,.9],[-.62,.8,-2.32,0xff2030,.9]].forEach(a=>{ const s=glowSprite(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); });
-  // perf: the four plain tires are one mesh (a spinning untextured cylinder looks the same standing still): 1 draw call, not 4
-  if(!TRAFFIC_WHEELS_GEO) TRAFFIC_WHEELS_GEO=mergeGeos([[.9,1.45],[-.9,1.45],[.9,-1.45],[-.9,-1.45]].map(([x,z])=>trafficWheelGeo.clone().rotateZ(Math.PI/2).translate(x,.34,z)));
-  g.add(new THREE.Mesh(TRAFFIC_WHEELS_GEO,tireM));
-  g.add(shadowPlane(2.7,5.6)); rigLights(g,null,true);
-  return {group:g,wheels:[]};
+/* ---- TRAFFIC FLEET (MengTo/Skills model-procedural-3d-cars) ----
+   Five everyday cars, each from one measured table instead of a box: metres, +Y up, +Z to the nose, origin on the ground
+   under the middle of the overall length (where the old box car sat, so rigLights, spawners and collisions are unchanged).
+   body rows: [s (0 tail .. 1 nose), half width, deck (centre top), shoulder (belt line at the side), lower edge]
+   cab rows:  [s, half width at the belt, half width at the roof rail, roof height]  (the greenhouse; glass, roof skin paint)
+   axles:     [[z, tire radius, tire width]] rear then front; track = HALF track (hub x)
+   Every column is interpolated down the car with kfCR (shape-preserving cubic: no bulge between stations). The side
+   stamping is modelled whole and each wheel opening is cut from its lower edge (fleetSection), so the flank keeps its
+   normals. Lamps are recessed: dark housing, reflector, emitter, then lens. Two levels of detail share the dimensions
+   and anchors; the far one keeps the roofline, wheel openings and the lamp signature. Geometry is built once per design
+   and level and shared (userData.shared), paint is cached by color: a busy street costs no more programs than before. */
+const FLEET=[
+ {id:'sedan',L:4.82,track:.79,axles:[[-1.38,.33,.215],[1.40,.33,.215]],
+  body:[[0,.84,.93,.87,.38],[.025,.89,.99,.92,.32],[.08,.915,1.01,.95,.29],[.2,.925,1.0,.96,.28],[.45,.925,.98,.96,.28],[.7,.922,.95,.94,.28],[.86,.915,.90,.905,.29],[.95,.905,.85,.86,.30],[.985,.885,.81,.82,.32],[1,.85,.77,.78,.36]],
+  cab:[[.197,.82,.74,.97],[.25,.83,.70,1.21],[.30,.83,.67,1.36],[.363,.83,.66,1.42],[.59,.83,.66,1.44],[.63,.83,.665,1.37],[.68,.83,.69,1.19],[.737,.82,.75,.96]],roof:[.33,.62],bp:.47,
+  lamp:{hx:.58,hy:.63,hw:.3,hh:.11,tx:.6,ty:.8,tw:.36,th:.12},grille:[.72,.13,.47]},
+ {id:'hatch',L:4.25,track:.76,axles:[[-1.29,.31,.205],[1.33,.31,.205]],
+  body:[[0,.82,1.0,.95,.38],[.025,.865,1.02,.97,.32],[.1,.885,1.0,.97,.29],[.4,.89,.98,.96,.28],[.7,.887,.94,.93,.28],[.86,.88,.89,.89,.29],[.95,.87,.84,.845,.30],[.985,.85,.80,.805,.32],[1,.815,.75,.76,.36]],
+  cab:[[.012,.80,.70,.99],[.04,.80,.66,1.30],[.075,.81,.64,1.42],[.12,.81,.64,1.46],[.53,.82,.65,1.47],[.58,.82,.66,1.40],[.65,.82,.69,1.20],[.73,.81,.75,.95]],roof:[.09,.56],bp:.43,
+  lamp:{hx:.56,hy:.64,hw:.28,hh:.11,tx:.66,ty:.88,tw:.18,th:.22},grille:[.64,.12,.46]},
+ {id:'suv',L:4.62,track:.80,axles:[[-1.33,.36,.225],[1.37,.36,.225]],
+  body:[[0,.88,1.07,1.01,.47],[.025,.915,1.12,1.06,.41],[.1,.93,1.12,1.08,.38],[.4,.935,1.10,1.08,.38],[.7,.932,1.08,1.065,.38],[.86,.925,1.05,1.04,.39],[.95,.915,1.01,1.0,.40],[.985,.895,.97,.965,.42],[1,.86,.92,.92,.46]],
+  cab:[[.015,.86,.76,1.11],[.035,.86,.70,1.50],[.06,.86,.68,1.63],[.1,.86,.68,1.68],[.57,.86,.69,1.69],[.62,.86,.70,1.60],[.68,.86,.73,1.40],[.74,.86,.80,1.09]],roof:[.08,.6],bp:.41,
+  lamp:{hx:.6,hy:.86,hw:.3,hh:.12,tx:.7,ty:1.02,tw:.18,th:.2},grille:[.8,.22,.62]},
+ {id:'pickup',L:5.20,track:.83,axles:[[-1.55,.38,.245],[1.65,.38,.245]],bed:[.02,.43],
+  body:[[0,.94,1.18,1.16,.52],[.02,.96,1.22,1.20,.45],[.44,.965,1.22,1.20,.42],[.48,.962,1.17,1.15,.42],[.7,.958,1.13,1.11,.42],[.86,.952,1.11,1.09,.43],[.95,.945,1.08,1.06,.45],[.985,.93,1.04,1.02,.47],[1,.9,.99,.98,.52]],
+  cab:[[.45,.90,.80,1.15],[.455,.90,.74,1.78],[.52,.90,.73,1.84],[.62,.90,.74,1.84],[.665,.90,.76,1.70],[.71,.90,.80,1.46],[.755,.90,.86,1.15]],roof:[.47,.645],bp:.57,
+  lamp:{hx:.64,hy:.9,hw:.3,hh:.15,tx:.86,ty:.98,tw:.1,th:.34},grille:[.92,.3,.7]},
+ {id:'van',L:4.95,track:.82,axles:[[-1.43,.34,.215],[1.52,.34,.215]],cargo:[0,.66],
+  body:[[0,.9,1.0,.98,.40],[.025,.94,1.04,1.02,.36],[.4,.95,1.04,1.02,.34],[.7,.947,1.03,1.01,.34],[.85,.94,1.01,.99,.35],[.95,.93,.97,.96,.36],[.985,.91,.92,.92,.38],[1,.87,.87,.87,.42]],
+  cab:[[.002,.90,.84,1.02],[.012,.90,.80,1.88],[.05,.90,.80,1.95],[.66,.90,.80,1.96],[.71,.90,.81,1.82],[.77,.90,.83,1.48],[.83,.90,.87,1.03]],roof:[.03,.69],bp:.6,
+  lamp:{hx:.6,hy:.78,hw:.3,hh:.13,tx:.78,ty:.92,tw:.12,th:.32},grille:[.82,.18,.54]}];
+const FLEET_PICK=['sedan','suv','hatch','sedan','pickup','suv','hatch','van','sedan','suv']; let FLEET_N=0;
+// one station of the side stamping: the uncut section, then each wheel opening cut up from its lower edge
+function fleetSection(D,z){ const s=clamp((z+D.L/2)/D.L,0,1), col=k=>kfCR(D._k[k],s);
+  const hw=col(0), sh=col(2), deck=Math.max(col(1),sh+.01), lo=col(3);
+  let la=lo; D.axles.forEach(([az,r,tw])=>{ const Ro=r+.06, dz=z-az; if(Math.abs(dz)<Ro) la=Math.max(la,r*.97+Math.sqrt(Ro*Ro-dz*dz)); });
+  const tw=D.axles[0][2], xi=Math.min(hw-.06,D.track-tw/2-.05), rk=Math.min(la+.11,sh-.12);
+  return {hw,sh,deck,lo,la,pts:[[0,lo],[xi,lo],[xi,la],[hw-.07,la],[hw-.015,Math.min(la+.04,rk-.02)],[hw,rk],[hw,sh-.09],[hw-.02,sh-.02],[hw-.06,sh+.01],[hw*.62,lerp(sh,deck,.75)],[hw*.3,deck-.005],[0,deck]]}; }
+function fleetCab(D,z){ const s=(z+D.L/2)/D.L, c=D._c, sh=fleetSection(D,z).sh, b=sh-.03, gb=kfCR(c[0],s), gt=kfCR(c[1],s), roof=Math.max(kfCR(c[2],s),b+.01), rail=Math.max(b+.005,roof-.05);
+  return {b,gb,gt,roof,rail}; }
+const FLEET_GEO={}, FLEET_PAINT={}, TRAFFIC_RIM_M=new THREE.MeshStandardMaterial({color:0x9ea4ac,metalness:.85,roughness:.28});
+const trafficGlassM=new THREE.MeshStandardMaterial({color:0x07090d,metalness:.9,roughness:.12,envMapIntensity:1.2}), FLEET_LAMP_M=new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false});
+function fleetGeo(D,far){ const lot=far===2, key=D.id+(lot?'_lot':far?'_far':''); if(FLEET_GEO[key]) return FLEET_GEO[key]; // far: 1 = distant traffic, 2 = parked lots (instanced by the hundred)
+  if(!D._k){ D._k=[1,2,3,4].map(j=>D.body.map(r=>[r[0],r[j]])); D._c=[1,2,3].map(j=>D.cab.map(r=>[r[0],r[j]])); }
+  const P={paint:[],glass:[],black:[],head:[],tail:[],lens:[],tire:[],rim:[]}, L=D.L, zA=-L/2, zB=L/2, V=(x,y,z)=>new THREE.Vector3(x,y,z);
+  const at=(arr,g,x,y,z,rx,ry)=>{ if(rx) g.rotateX(rx); if(ry) g.rotateY(ry); g.translate(x,y,z); arr.push(g); return g; };
+  const bx=(arr,w,h,d,x,y,z,rx)=>at(arr,new THREE.BoxGeometry(w,h,d),x,y,z,rx);
+  const tube=(arr,pts,r,seg)=>arr.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),seg||10,r,far?4:6,false));
+  const NS=lot?10:far?20:40, st=[]; for(let i=0;i<NS;i++){ const z=lerp(zA,zB,i/(NS-1)); st.push({z,pts:fleetSection(D,z).pts}); }
+  P.paint.push(loftGeo(st,lot));
+  // greenhouse: glass loft sat on the belt; roof skin in paint over the high part, which gives the header its thickness
+  const c0=zA+D.cab[0][0]*L, c1=zA+D.cab[D.cab.length-1][0]*L, NC=lot?6:far?10:18, gs=[], rs=[];
+  for(let i=0;i<NC;i++){ const z=lerp(c0+.005,c1-.005,i/(NC-1)), q=fleetCab(D,z); gs.push({z,pts:[[0,q.b],[q.gb,q.b],[q.gt,q.rail],[q.gt*.55,q.rail+.004],[0,q.rail+.006]]}); }
+  P.glass.push(loftGeo(gs,lot));
+  const r0=zA+D.roof[0]*L, r1=zA+D.roof[1]*L; for(let i=0;i<(lot?4:far?6:12);i++){ const z=lerp(r0,r1,i/((lot?4:far?6:12)-1)), q=fleetCab(D,z);
+    rs.push({z,pts:[[0,q.rail-.015],[q.gt+.012,q.rail-.015],[q.gt+.006,q.rail+.02],[q.gt*.6,q.roof+.004],[0,q.roof+.008]]}); }
+  P.paint.push(loftGeo(rs,lot));
+  if(D.cargo){ const cs=[]; for(let i=0;i<14;i++){ const z=lerp(zA+D.cargo[0]*L+.01,zA+D.cargo[1]*L,i/13), q=fleetCab(D,z);
+      cs.push({z,pts:[[0,q.b],[q.gb+.008,q.b],[q.gt+.008,q.rail+.008],[q.gt*.55,q.rail+.012],[0,q.rail+.014]]}); } P.paint.push(loftGeo(cs)); }
+  // pillars along the glass edges (A, C) in paint, B-pillar and belt gasket in black
+  if(!lot) [1,-1].forEach(sd=>{ const edge=(za,zb,n)=>{ const out=[]; for(let i=0;i<=n;i++){ const z=lerp(za,zb,i/n), q=fleetCab(D,z); out.push(V(sd*(q.gt+.004),q.rail+.004,z)); } return out; };
+    const af=edge(r1-.05,c1-.02,far?4:8); af.push(V(sd*(fleetCab(D,c1-.02).gb),fleetCab(D,c1-.02).b+.01,c1+.03)); tube(P.paint,af,.04);
+    const cr=edge(r0+.05,c0+.02,far?4:8); cr.push(V(sd*fleetCab(D,c0+.02).gb,fleetCab(D,c0+.02).b+.01,c0-.03)); tube(P.paint,cr,D.id==='sedan'?.07:.05);
+    const zb=zA+D.bp*L, qb=fleetCab(D,zb); tube(P.black,[V(sd*(qb.gb+.004),qb.b+.01,zb),V(sd*(qb.gt+.006),qb.rail,zb)],.03,2);
+    if(!far){ const bl=[]; for(let i=0;i<=10;i++){ const z=lerp(c0+.04,c1-.04,i/10), q=fleetCab(D,z); bl.push(V(sd*(q.gb+.006),q.b+.012,z)); } tube(P.black,bl,.012,20); } });
+  { const q=fleetCab(D,c1-.01); bx(P.black,q.gb*2,.035,.1,0,q.b+.02,c1-.04); } // cowl gasket at the foot of the windscreen
+  // wheel openings: black inner wheelhouse liners so the opening reads dark above the tire, then tires and wheels
+  D.axles.forEach(([az,r,tw])=>{ const Ro=r+.06; [1,-1].forEach(sd=>{ const sec=fleetSection(D,az), xi=Math.min(sec.hw-.06,D.track-tw/2-.05), w=sec.hw-.02-xi;
+      at(P.black,new THREE.CylinderGeometry(Ro-.008,Ro-.008,w,far?10:18,1,true,0,Math.PI).rotateZ(Math.PI/2),sd*(xi+w/2),r*.97,az);
+      const tg=far?new THREE.CylinderGeometry(r,r,tw,lot?8:10):tireGeo(r,tw,20,false); tg.rotateZ(Math.PI/2); tg.translate(sd*D.track,r,az); P.tire.push(tg);
+      at(P.rim,new THREE.CylinderGeometry(r*.68,r*.68,.02,far?10:20).rotateZ(Math.PI/2),sd*(D.track+tw/2-.035),r,az);
+      if(!far){ at(P.black,new THREE.CylinderGeometry(r*.2,r*.2,.03,10).rotateZ(Math.PI/2),sd*(D.track+tw/2-.02),r,az); // centre cap
+        for(let k=0;k<6;k++){ const a=k/6*Math.PI*2; at(P.black,new THREE.BoxGeometry(.012,r*.18,r*.06),sd*(D.track+tw/2-.024),r+Math.cos(a)*r*.44,az+Math.sin(a)*r*.44,a); } } }); }); // six vents in the steel wheel
+  // lamps: recessed housing -> reflector -> emitter -> lens; tail cluster with a lit element inside a dark border
+  const Lm=D.lamp; [1,-1].forEach(sd=>{
+    bx(P.black,Lm.hw,Lm.hh,.07,sd*Lm.hx,Lm.hy,zB-.025);
+    if(!far){ bx(P.rim,Lm.hw-.03,Lm.hh-.03,.01,sd*Lm.hx,Lm.hy,zB+.012); [-.07,.06].forEach(o=>at(P.head,new THREE.CircleGeometry(.034,14),sd*(Lm.hx+o),Lm.hy-.008,zB+.019));
+      bx(P.head,Lm.hw-.05,.014,.01,sd*Lm.hx,Lm.hy+Lm.hh/2-.025,zB+.02); bx(P.lens,Lm.hw-.006,Lm.hh-.006,.014,sd*Lm.hx,Lm.hy,zB+.03); }
+    else bx(P.head,Lm.hw-.05,Lm.hh-.05,.02,sd*Lm.hx,Lm.hy,zB+.012);
+    bx(P.black,Lm.tw,Lm.th,.06,sd*Lm.tx,Lm.ty,zA+.02);
+    bx(P.tail,Lm.tw-.05,Lm.th*.55,.02,sd*Lm.tx,Lm.ty+Lm.th*.1,zA-.015);
+    if(!far){ bx(P.lens,Lm.tw-.006,Lm.th-.006,.012,sd*Lm.tx,Lm.ty,zA-.03); bx(P.rim,Lm.tw-.06,Lm.th*.18,.01,sd*Lm.tx,Lm.ty-Lm.th*.3,zA-.012); } }); // reverse lamp under the tail element
+  const G=D.grille; bx(P.black,G[0],G[1],.04,0,G[2],zB+.005);
+  const rs0=fleetSection(D,zA+.02); bx(P.black,.52,.12,.02,0,rs0.lo+.2,zA-.005); // rear plate recess
+  if(!far){ bx(P.black,rs0.hw*1.8,.008,.012,0,Lm.ty+Lm.th/2+.04,zA-.004); bx(P.black,rs0.hw*1.9,.008,.012,0,rs0.lo+.32,zA-.004); // hatch shut line, bumper split
+    const fs=fleetSection(D,zB-.02); bx(P.black,fs.hw*1.8,.008,.012,0,G[2]-G[1]/2-.06,zB+.004); // front bumper split
+    [1,-1].forEach(sd=>{ const doors=[zA+D.bp*L-.04,c1-.06]; if(D.id!=='pickup') doors.push(zA+D.bp*L-(D.id==='van'?1.2:.95)); // door shut lines and handles
+      doors.forEach(z=>{ const q=fleetSection(D,z); bx(P.black,.012,q.sh-q.la-.14,.008,sd*(q.hw+.003),(q.sh+q.la)/2-.04,z); });
+      [zA+D.bp*L-.22,c1-.32].forEach(z=>{ const q=fleetSection(D,z); bx(P.rim,.02,.03,.15,sd*(q.hw+.008),q.sh-.12,z); });
+      const zm=c1-.12, qm=fleetCab(D,zm); bx(P.paint,.16,.1,.18,sd*(qm.gb+.12),qm.b+.1,zm); bx(P.black,.02,.08,.14,sd*(qm.gb+.2),qm.b+.1,zm); }); } // mirror
+  if(D.bed){ const b0=zA+D.bed[0]*L, b1=zA+D.bed[1]*L, q=fleetSection(D,(b0+b1)/2); bx(P.black,(q.hw-.07)*2,.02,b1-b0,0,q.deck+.006,(b0+b1)/2); } // tonneau
+  const tint=(arr,c)=>arr.forEach(g=>{ const n=g.attributes.position.count, a=new Float32Array(n*3); for(let i=0;i<n;i++){ a[i*3]=c.r; a[i*3+1]=c.g; a[i*3+2]=c.b; } g.setAttribute('color',new THREE.BufferAttribute(a,3)); });
+  tint(P.head,headM.color); tint(P.tail,tailM.color); P.lamp=P.head.concat(P.tail); delete P.head; delete P.tail; // head and tail emitters: one unlit vertex-coloured mesh, one draw call
+  const out={}; Object.keys(P).forEach(k=>{ if(P[k].length){ const g=mergeGeos(P[k]); g.computeBoundingSphere(); g.userData.shared=true; out[k]=g; } });
+  return FLEET_GEO[key]=out; }
+// a parked lot: the far-level fleet as instanced meshes, two draw calls per design (paint with a per-car color, and the
+// dark parts: glass, trim and tires merged under the glass material), designs dealt round-robin
+function fleetParked(S,mats,cols,kinds){ kinds=kinds||['sedan','suv','hatch','pickup']; const paintM=new THREE.MeshStandardMaterial({color:0xffffff,metalness:.5,roughness:.3,envMapIntensity:1.1});
+  kinds.forEach((id,k)=>{ const idx=mats.map((m,i)=>i).filter(i=>i%kinds.length===k); if(!idx.length) return; const D=FLEET.find(d=>d.id===id), G=fleetGeo(D,2), key=id+'_parkedDark';
+    const dark=FLEET_GEO[key]||(FLEET_GEO[key]=(()=>{ const g=mergeGeos(['glass','black','tire'].filter(n=>G[n]).map(n=>G[n].clone())); g.userData.shared=true; return g; })());
+    const pm=new THREE.InstancedMesh(G.paint,paintM,idx.length), dm=new THREE.InstancedMesh(dark,trafficGlassM,idx.length);
+    idx.forEach((i,j)=>{ pm.setMatrixAt(j,mats[i]); dm.setMatrixAt(j,mats[i]); pm.setColorAt(j,cols[i]); }); S.add(pm); S.add(dm); }); }
+function fleetPaint(color){ return FLEET_PAINT[color]||(FLEET_PAINT[color]=Object.assign(new THREE.MeshStandardMaterial({color,metalness:.5,roughness:.3,envMapIntensity:1.1}),{userData:{shared:true}})); }
+function buildTrafficCar(color,kind){
+  const id=kind||FLEET_PICK[FLEET_N++%FLEET_PICK.length], D=FLEET.find(d=>d.id===id), g=new THREE.Group(), paint=fleetPaint(color);
+  const M={paint,glass:trafficGlassM,black:blackM,lamp:FLEET_LAMP_M,lens:LENS_M,tire:tireM,rim:TRAFFIC_RIM_M};
+  const lvl=far=>{ const o=new THREE.Group(), G=fleetGeo(D,far); Object.keys(G).forEach(k=>o.add(new THREE.Mesh(G[k],M[k]))); return o; };
+  const lod=new THREE.LOD(); lod.addLevel(lvl(false),0); lod.addLevel(lvl(true),PHONE?24:34); g.add(lod);
+  const Lm=D.lamp; [[Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[-Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9],[-Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9]].forEach(a=>{ const s=glowSprite(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); });
+  g.add(shadowPlane(2.5,D.L+.9)); rigLights(g,null,true);
+  return {group:g,wheels:[],design:D.id};
 }
 
-/* ---------------- TRACKS ---------------- */
 const UP=new THREE.Vector3(0,1,0);
 /* makeTrack(pts,W,H,o): o.up = one up vector per point (vertical loops: the road's up rolls over the top, R = T x U, and the
    plan curvature is zeroed there, so the lateral physics sees a straight); o.open = an open path (a shortcut branch: the
@@ -3976,6 +4115,28 @@ function ribbonF(tr,S,mat,fn,vScale){
   const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2)); g.setIndex(idx); g.computeVertexNormals();
   const m=new THREE.Mesh(g,mat); S.add(m); return m;
 }
+/* precast jersey barrier run (MengTo/Skills build-retrofuturistic-3d-worlds: "give the foreground barrier an actual
+   footprint, interlocking units, top caps, uneven chips"). Replaces the 0.85 m vertical ribbon: an F-shape section
+   (0.61 m base, 0.15 m cap, 0.81 m tall, 75 mm reveal at the road), cast in 3.8 m units with a 3 cm joint and closed
+   ends, every unit from the same tooling but chipped differently along its cap and toe (seeded). The road face sits
+   where the old ribbon stood (|offset| = face), the section grows away from the road. One mesh per run. */
+const JERSEY_SEC=[[0,0],[0,.075],[.18,.33],[.225,.785],[.25,.81],[.36,.81],[.385,.785],[.43,.33],[.61,.075],[.61,0]];
+function jerseyRun(tr,S,mat,ok,sd,face,seed){ const N=tr.N, U=3.8, GAP=.03, STEP=.32, F=mkF(), R=rng(seed||911), pos=[], idx=[], P=JERSEY_SEC.length;
+  const at=(s,l,y,dy)=>{ frame(s,F,tr); return [F.p.x+F.r.x*sd*(face+l), F.p.y+y+(dy||0), F.p.z+F.r.z*sd*(face+l)]; };
+  const okS=s=>{ const k=Math.round(s/tr.ds)%N; return !!ok(k,tr.pts[k]); };
+  for(let s0=0; s0+U<=tr.L; s0+=U){ if(!okS(s0)||!okS(s0+U-GAP)) continue;
+    const n=Math.ceil((U-GAP)/STEP), chips=[]; for(let c=0;c<1+(R()*3|0);c++) chips.push([R()*(U-GAP),.08+R()*.22,.02+R()*.05,R()<.6?4:7]); // [where, half length, depth, which edge]
+    const base=pos.length/3;
+    for(let i=0;i<=n;i++){ const t=i/n*(U-GAP), s=s0+t, endC=Math.min(t,U-GAP-t)<.02;
+      JERSEY_SEC.forEach(([l,y],j)=>{ let dy=0, dl=0; chips.forEach(([c,hl,d,e])=>{ const q=1-Math.abs(t-c)/hl; if(q>0&&(j===e||j===e+1||j===e-1)){ dy-=d*q*(j===e?1:.5); dl+=(j<5?1:-1)*d*.5*q; } });
+        if(endC){ dl+=j<5?.015:-.015; dy-=y>.7?.012:0; } // chamfered unit ends: the joint reads as a dark line
+        pos.push(...at(s,l+dl,y,dy)); }); }
+    for(let i=0;i<n;i++) for(let j=0;j<P-1;j++){ const a=base+i*P+j, b=a+P; if(sd<0) idx.push(a,b,a+1,b,b+1,a+1); else idx.push(a,a+1,b,b,a+1,b+1); }
+    [0,n].forEach((i,e)=>{ const c=pos.length/3; let cx=0,cy=0,cz=0; for(let j=0;j<P;j++){ cx+=pos[(base+i*P+j)*3]/P; cy+=pos[(base+i*P+j)*3+1]/P; cz+=pos[(base+i*P+j)*3+2]/P; } pos.push(cx,cy,cz);
+      for(let j=0;j<P;j++){ const a=base+i*P+j, b=base+i*P+(j+1)%P; if((e===0)===(sd>0)) idx.push(c,b,a); else idx.push(c,a,b); } }); }
+  if(!pos.length) return null;
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setIndex(idx); g.computeVertexNormals();
+  const m=new THREE.Mesh(g,mat); m.matrixAutoUpdate=false; S.add(m); return m; }
 // night facades: 512 px = 32 m, 8 floors x 8 bays, lit windows in a matching emissive map
 /* building facades: one 512px tile = 32 m, so 16 bays of 2 m and 10 floors of 3.2 m. Color map carries masonry,
    sills, mullions and blinds; the emissive map lights about a third of the rooms with warm or cool interiors that fade
@@ -4254,7 +4415,7 @@ function buildCity(C){
     [[.06,.12,.3,.14],[.56,.6,.26,.1]].forEach(([u,v,du,dv])=>{ g.fillStyle='rgba(36,39,44,.75)'; g.fillRect(w*u,h*v,w*du,h*dv); g.strokeStyle='rgba(8,9,11,.85)'; g.lineWidth=1.5; g.strokeRect(w*u,h*v,w*du,h*dv); }); // patches
     [[.5,.35],[.19,.82]].forEach(([u,v])=>{ g.fillStyle='#0c0d10'; g.beginPath(); g.arc(w*u,h*v,11,0,7); g.fill(); g.strokeStyle='#3a3e45'; g.lineWidth=2; g.stroke(); g.strokeStyle='#23262b'; g.lineWidth=1; for(let k=-8;k<=8;k+=4){ g.beginPath(); g.moveTo(w*u-8,h*v+k); g.lineTo(w*u+8,h*v+k); g.stroke(); } }); // manhole covers
     g.fillStyle='rgba(0,0,0,.14)'; for(let i=0;i<5;i++) g.fillRect(w*(.18+i*.15),0,12,h); }),true);
-  const roadMat=wetRoad(new THREE.MeshStandardMaterial({map:roadTex,roughness:.45,metalness:.15,side:THREE.DoubleSide}));
+  const roadMat=wetRoad(new THREE.MeshStandardMaterial({map:roadTex,roughness:.45,metalness:.15,side:THREE.DoubleSide}),3);
   ribbon(tr,S,-W-.3,W+.3,.01,.01,roadMat,24);
   roadStuds(tr,S,[.34,.66].map(u=>-W-.3+(2*W+.6)*u),0x9098a4,9);
   // sidewalks: 1.4 m concrete slabs with joints, a strip of brick pavers at the curb, weathering; granite curb
@@ -4318,7 +4479,12 @@ function buildCity(C){
     else if(face==='e'){ A=[pc,y0,a1];B=[pc,y0,a0];C=[pc,y1,a0];D=[pc,y1,a1];n=[1,0,0]; }
     else { A=[pc,y0,a0];B=[pc,y0,a1];C=[pc,y1,a1];D=[pc,y1,a0];n=[-1,0,0]; }
     b.pos.push(...A,...B,...C,...A,...C,...D); for(let i=0;i<6;i++) b.nor.push(...n); b.uv.push(u0,v0,u1,v0,u1,v1,u0,v0,u1,v1,u0,v1); }
-  const beacons=[], roofAC=[], roofTank=[];
+  const beacons=[], roofAC=[], roofTank=[], awnings=[], awnCols=[], RA=rng(4471); // RA: its own stream, so the layout's R_ sequence is untouched
+  const AWN_COL=[0x1f4a34,0x5a1720,0x1b2a4a,0x15161a,0x6b4a1c,0x3a1d4a].map(c=>new THREE.Color(c));
+  // parapet: masonry low and mid-rises get a 0.3 m thick wall standing 0.9 m above the roof inside the cornice
+  // (build-retrofuturistic-3d-worlds: "model the parapet thickness ... that reads from a moving car"); same instanced mesh as the cornices
+  const parapet=(x0,x1,z0,z1,y1)=>{ const cx=(x0+x1)/2, cz=(z0+z1)/2, w=x1-x0, d=z1-z0, t=.3, y=y1+.45, q=new THREE.Quaternion();
+    [[cx,z0+t/2,w,t],[cx,z1-t/2,w,t],[x0+t/2,cz,t,d-2*t],[x1-t/2,cz,t,d-2*t]].forEach(([x,z,sx,sz])=>trims.push(new THREE.Matrix4().compose(new THREE.Vector3(x,y,z),q,new THREE.Vector3(sx,.9,sz)))); };
   function block(b,x0,x1,z0,z1,h,y0){ y0=y0||0; const y1=y0+h, T=32, uo=(R_()*8|0)/8, va=y0/T, vb=y1/T;
     faceQuad(b,'s',x0,x1,y0,y1,z1,uo,uo+(x1-x0)/T,va,vb); faceQuad(b,'n',x0,x1,y0,y1,z0,uo,uo+(x1-x0)/T,va,vb);
     faceQuad(b,'e',z0,z1,y0,y1,x1,uo,uo+(z1-z0)/T,va,vb); faceQuad(b,'w',z0,z1,y0,y1,x0,uo,uo+(z1-z0)/T,va,vb);
@@ -4327,14 +4493,18 @@ function buildCity(C){
     if(b!==FAC.store&&b!==FAC.sky&&b!==FAC.glass&&b!==FAC.hall&&x1-x0>6&&z1-z0>6){ const cx=(x0+x1)/2, cz=(z0+z1)/2;
       trims.push(new THREE.Matrix4().compose(new THREE.Vector3(cx,y1-.35,cz),new THREE.Quaternion(),new THREE.Vector3(x1-x0+1.1,1.1,z1-z0+1.1)));
       trims.push(new THREE.Matrix4().compose(new THREE.Vector3(cx,y1-1.3,cz),new THREE.Quaternion(),new THREE.Vector3(x1-x0+.5,.35,z1-z0+.5)));
-      if(h>14&&!y0) trims.push(new THREE.Matrix4().compose(new THREE.Vector3(cx,6.9,cz),new THREE.Quaternion(),new THREE.Vector3(x1-x0+.4,.45,z1-z0+.4))); }
+      if(h>14&&!y0) trims.push(new THREE.Matrix4().compose(new THREE.Vector3(cx,6.9,cz),new THREE.Quaternion(),new THREE.Vector3(x1-x0+.4,.45,z1-z0+.4)));
+      if(h<60&&(b===FAC.brick||b===FAC.stone)) parapet(x0,x1,z0,z1,y1); }
     if(b!==FAC.store&&b!==FAC.sky&&x1-x0>10&&z1-z0>10){ const n=1+(R_()*3|0); // rooftop plant: AC units, and water tanks on the mid-rise masonry
       for(let k=0;k<n;k++) roofAC.push([x0+3+R_()*(x1-x0-6),y1,z0+3+R_()*(z1-z0-6),1.6+R_()*2.2]);
       if(h<60&&b!==FAC.glass&&R_()<.35) roofTank.push([x0+4+R_()*(x1-x0-8),y1,z0+4+R_()*(z1-z0-8)]); } }
   function storefront(face,a0,a1,pc,china){ const out={s:.06,n:-.06,e:.06,w:-.06}[face], len=a1-a0; if(len<6) return;
     const kind=RSTORE(), kv=kind<.42?0:kind<.64?1:kind<.84?2:3; faceQuad(FAC.store,face,a0,a1,0,4.2,pc+out,0,len/16,1-(kv+1)/4+.002,1-kv/4-.002);
     const i=china?12+(R_()*4|0):(R_()*12|0), u0=(i%4)/4, v1=1-(i>>2)/4, sw=Math.min(8,len-2), c=(a0+a1)/2;
-    faceQuad(FAC.sign,face,c-sw/2,c+sw/2,4.6,6.1,pc+out*2,u0,u0+.25,v1-.25,v1); }
+    faceQuad(FAC.sign,face,c-sw/2,c+sw/2,4.6,6.1,pc+out*2,u0,u0+.25,v1-.25,v1);
+    if(RA()<.5){ const aw=Math.min(len-1.5,4+RA()*3.5), ac=c+(RA()-.5)*Math.max(0,len-aw-1.5), dir={s:[0,1],n:[0,-1],e:[1,0],w:[-1,0]}[face], ns=face==='e'||face==='w'; // fabric awning on two arms over the shop door
+      const pos=ns?new THREE.Vector3(pc+dir[0]*.08,3.55,ac):new THREE.Vector3(ac,3.55,pc+dir[1]*.08), q=new THREE.Quaternion().setFromAxisAngle(UP,Math.atan2(dir[0],dir[1]));
+      awnings.push(new THREE.Matrix4().compose(pos,q,new THREE.Vector3(aw,1,1))); awnCols.push(AWN_COL[RA()*AWN_COL.length|0]); } }
   const styleAt=(x)=>{ const r=R_(); if(x>1700) return r<.7?'brick':'stone'; if(x<250) return r<.5?'glass':(r<.8?'stone':'brick'); if(x<600) return r<.2?'glass':(r<.6?'stone':'brick'); return r<.8?'brick':'stone'; };
   const heightAt=(x)=>{ const r=R_(); if(x>1700) return 8+r*24+(R_()<.08?40:0); if(x<-80) return 40+r*110+(R_()<.2?80:0); if(x<250) return 24+r*70+(R_()<.12?60:0); if(x<600) return 16+r*38; return 10+r*18; };
   function fillLot(x0,x1,z0,z1,fronts,china,row){
@@ -4452,7 +4622,7 @@ function buildCity(C){
   ribbonF(tr,S,stone,(k,p)=>el(k,p)&&(p.x<BR.river[0]||p.x>BR.river[1])?[W+4.7,0,W+4.7,p.y-2.6]:null);    // approach viaduct walls
   ribbonF(tr,S,stone,(k,p)=>el(k,p)&&(p.x<BR.river[0]||p.x>BR.river[1])?[-20,0,-20,p.y-2.6]:null);
   ribbonF(tr,S,concrete,(k,p)=>el(k,p)?[-(W+4.5),p.y+.12,-20,p.y+.12]:null);                             // median deck
-  ribbonF(tr,S,concrete,(k,p)=>(!ok||ok(k))&&p.z<-250&&p.z>-360&&p.x>760&&p.x<C.jerseyMaxX?[-(W+.3),p.y,-(W+.3),p.y+.85]:null); // jersey barrier
+  jerseyRun(tr,S,concrete,(k,p)=>(!ok||ok(k))&&p.z<-250&&p.z>-360&&p.x>760&&p.x<C.jerseyMaxX,-1,W+.3,4401); // jersey barrier: precast units
   ribbonF(tr,S,steel,(k,p)=>el(k,p)?[W+4.6,p.y+1.0,W+4.6,p.y+1.2]:null);                                  // outer railing
   ribbonF(tr,S,steel,(k,p)=>el(k,p)?[W+4.6,p.y+.45,W+4.6,p.y+.55]:null);
   [-15.4,-16.9].forEach(o=>ribbonF(tr,S,railM,(k,p)=>el(k,p)?[o,p.y+.14,o,p.y+.3]:null));                 // PATCO tracks
@@ -4855,6 +5025,11 @@ function buildCity(C){
 
   // flush merged city geometry
   if(trims.length) mkInst(new THREE.BoxGeometry(1,1,1),upLit(new THREE.MeshStandardMaterial({color:0x4d4a45,roughness:.8}),UPL),trims);
+  if(awnings.length){ // one instanced mesh for every awning in the level: sloped canvas, valance, two wall arms (unit length along x, scaled per shop)
+    const cv=new THREE.BoxGeometry(1,.035,1.25).translate(0,0,.62).rotateX(.3), val=new THREE.BoxGeometry(1,.24,.025).translate(0,-.48,1.2);
+    const arm=(x)=>new THREE.BoxGeometry(.008,.035,1.27).translate(0,0,.635).rotateX(-.53).translate(x,-1.0,0);
+    const im=mkInst(mergeGeos([cv,val,arm(-.46),arm(.46)]),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.85,metalness:0}),awnings);
+    awnCols.forEach((c,i)=>im.setColorAt(i,c)); im.matrixAutoUpdate=false; im.computeBoundingSphere&&im.computeBoundingSphere(); }
   Object.values(FAC).forEach(b=>{ if(!b.pos.length) return; const g=new THREE.BufferGeometry();
     g.setAttribute('position',new THREE.Float32BufferAttribute(b.pos,3)); g.setAttribute('normal',new THREE.Float32BufferAttribute(b.nor,3)); g.setAttribute('uv',new THREE.Float32BufferAttribute(b.uv,2));
     S.add(new THREE.Mesh(g,b.mat)); });
@@ -4911,7 +5086,7 @@ function sceneKit(o){
   K.at=(s,x,dy)=>{ frame(s,K.f,K.tr); orientQ(K.f,K.q,K.basis,K.nr); return K.pv.copy(K.f.p).addScaledVector(K.f.r,x||0).setY(K.f.p.y+(dy||0)); };
   // road, curbs, sidewalks; skip(p) leaves the sidewalk off (bridges, tunnels)
   K.road=(opts)=>{ opts=opts||{}; const tr=K.tr, W=tr.W;
-    const mat=wetRoad(new THREE.MeshStandardMaterial({map:streetTex(opts.tex),roughness:.45,metalness:.15,side:THREE.DoubleSide}));
+    const mat=wetRoad(new THREE.MeshStandardMaterial({map:streetTex(opts.tex),roughness:.45,metalness:.15,side:THREE.DoubleSide}),opts.tex&&opts.tex.center?2:3);
     ribbon(tr,S,-W-.3,W+.3,.01,.01,mat,24);
     if(opts.studs!==false){ const yc=opts.tex&&opts.tex.center; roadStuds(tr,S,yc?[0]:[.34,.66].map(u=>-W-.3+(2*W+.6)*u),yc?0xb08030:0x9098a4,yc?11:9); } // amber between a double yellow
     const walkM=new THREE.MeshStandardMaterial({color:opts.walk||0x3a3d44,roughness:.9,side:THREE.DoubleSide}), curbM=new THREE.MeshStandardMaterial({color:opts.curb||0x6e737c,roughness:.85,side:THREE.DoubleSide});
@@ -5167,9 +5342,7 @@ function buildGameNight(){
       const t=K.mesh(new THREE.ConeGeometry(3.4,3,4),new THREE.MeshStandardMaterial({color:SPORTS[team].c,emissive:SPORTS[team].c,emissiveIntensity:.35,roughness:.7}),x,1.5,z); t.rotation.y=Math.PI/4; tents.push(t);
       grills.push(K.glow(0xff7a2a,2.6,x+5,1,z)); } };
   lot(380,800,-400,-332); lot(40,400,-200,-40); lot(470,800,352,420);
-  { const bodies=new THREE.InstancedMesh(trafficBodyGeo,new THREE.MeshStandardMaterial({metalness:.55,roughness:.35}),parked.length), cabs=[];
-    parked.forEach((m,i)=>{ bodies.setMatrixAt(i,m); bodies.setColorAt(i,pcol[i]); const c=m.clone(); c.multiply(new THREE.Matrix4().makeTranslation(0,.64,-.25)); cabs.push(c); });
-    S.add(bodies); K.inst(trafficCabGeo,trafficGlassM,cabs); }
+  fleetParked(S,parked.map(m=>m.clone().multiply(new THREE.Matrix4().makeTranslation(0,-.62,0))),pcol); // matrices were placed at the old box body's centre
   const smokeM=new THREE.SpriteMaterial({map:smokeTex,color:0x9aa2ae,transparent:true,depthWrite:false,opacity:.35});
   const puffs=grills.map((g,i)=>{ const s=new THREE.Sprite(smokeM.clone()); s.scale.setScalar(3); s.position.copy(g.position); S.add(s); return {s,base:g.position.clone(),t:i*.37}; });
   // ---- Broad St west side: FDR Park trees, the subway entrance, the greased poles ----
@@ -6854,7 +7027,7 @@ function buildLastCall(){
     ribbonF(tr,S,girder,(k,p)=>ok(sOf(k))?[-o,p.y-2.6,o,p.y-2.6]:null); };
   const onBr=s=>inBridge(s)&&tr.pts[Math.round(s/tr.ds)%tr.N].y>.6;
   deck(onBr,steel,36);
-  [-1,1].forEach(sd=>ribbonF(tr,S,concM,(k,p)=>onBr(sOf(k))?[sd*(W+.3),p.y,sd*(W+.3),p.y+.85]:null)); // jersey barriers either side of the race lanes
+  [-1,1].forEach(sd=>jerseyRun(tr,S,concM,k=>onBr(sOf(k)),sd,W+.3,6850+sd)); // jersey barriers either side of the race lanes: precast units
   [-15.4,-16.9,15.4,16.9].forEach(o=>ribbonF(tr,S,new THREE.MeshStandardMaterial({color:0x9aa1ab,metalness:1,roughness:.3}),(k,p)=>onBr(sOf(k))?[o,p.y+.14,o+.16,p.y+.3]:null)); // PATCO rails
   const BT=[1180,1580], CZ=[-335,-265];
   const towerKit=kitInst(S,'BFBTower',Object.assign({},PK,{STEEL:steel}),BT.map(x=>new THREE.Matrix4().makeTranslation(x,-8,-300)));
@@ -7834,7 +8007,11 @@ if(DEV) window.AHDEV={
   scam:(p,l,fov)=>{ DEV.scam={p,l,roll:0,fov:fov||30}; },
   ev:()=>EV, camera:()=>cam, // look-dev: raycast probes from the chase camera
   page:id=>{ const i=CARS.findIndex(c=>c.id===id); if(i<0||mode!=='select') return false; page=i; renderPage(0); return true; },
-  yaw:a=>{ studioYaw=a; applyStudioOrbit(); return a; }}; // look-dev: jump the car-select studio to a car / turn it on the turntable
+  yaw:a=>{ studioYaw=a; applyStudioOrbit(); return a; },
+  fleet:(dx,dz,rot,cols)=>{ if(!player||!EV.scene) return null; const g=player.m.group, d=new THREE.Vector3(0,0,1).applyQuaternion(g.quaternion), r=new THREE.Vector3(d.z,0,-d.x), out=[]; // look-dev: line the traffic fleet up beside the player car
+    (window.AHDEV._fleet||[]).forEach(o=>o.parent&&o.parent.remove(o)); window.AHDEV._fleet=[];
+    FLEET.forEach((D,i)=>{ const c=buildTrafficCar((cols||[0x8a1c22,0x1c3d6b,0xc9ccd1,0x22262c,0xe6e6e2])[i%5],D.id); const p=g.position.clone().addScaledVector(r,dx||6).addScaledVector(d,(dz||8)+i*6.5);
+      c.group.position.copy(p); c.group.rotation.y=Math.atan2(d.x,d.z)+(rot||0); EV.scene.add(c.group); window.AHDEV._fleet.push(c.group); out.push(p.toArray()); }); return out; }}; // look-dev: jump the car-select studio to a car / turn it on the turntable
 /* track report: the ZER0-G course checker (tools/track_design.py check()/draw(), MIT, witnesstodark/zer0-g) applied to our
    street tracks. Length, tightest radius, straights, a pace curve of the corners with brake boards (a reference car at
    85 m/s top, grip 30, braking 40 m/s^2, corner speed from the stepRacer lateral model v^2*k*.5 <= G), self-clearance

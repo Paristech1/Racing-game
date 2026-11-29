@@ -734,7 +734,7 @@ const WETMAPS=(()=>{ const N=256, hgt=new Float32Array(N*N), rnd=rng(77);
    lane (darker, polished when dry, squeezed clear of water when wet), a crowned section that sheds water into a standing
    strip along each gutter, and raised aggregate that catches grazing light near the camera. One define per lane count,
    so it costs a program per variant, no textures and no draw calls. */
-function wetRoad(m,lanes){ if(lanes) m.defines=Object.assign({},m.defines||{},{WET_LANES:lanes.toFixed(1)}); m.roughnessMap=LOOK.wet?WETMAPS.rough:WETMAPS.dry; m.normalMap=WETMAPS.normal; m.normalScale=new THREE.Vector2(.35,.35); m.userData.baseRough=m.roughness; LOOK.roadMats.push(m);
+function wetRoad(m,lanes,width){ if(lanes) m.defines=Object.assign({},m.defines||{},lanes==='blvd'?{WET_BLVD:''}:{WET_LANES:lanes.toFixed(1)},width?{WET_W:width.toFixed(2)}:{}); // width: kerb-to-kerb metres, adds storm-drain grates every 31 m // 'blvd': Roosevelt Blvd's world-UV quads, carriageways found from world x m.roughnessMap=LOOK.wet?WETMAPS.rough:WETMAPS.dry; m.normalMap=WETMAPS.normal; m.normalScale=new THREE.Vector2(.35,.35); m.userData.baseRough=m.roughness; LOOK.roadMats.push(m);
   m.onBeforeCompile=WETFX.obc; m.customProgramCacheKey=WETFX.key; return m; }
 /* WET ROAD SHADER (threejs-shaders: onBeforeCompile on every wetRoad() material). Technique notes from Threejs-Punk
    (Mancini & Sunag): procedural rain-ripple normals in world XZ, reflection strength driven by (1 - roughness), and a
@@ -758,11 +758,21 @@ vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings
   return c/9.; }
 `;
   const darken=`#include <roughnessmap_fragment>\n  float wetPud=0.;\n  #ifdef USE_ROUGHNESSMAP\n  wetPud=uWetK*(1.-smoothstep(.12,.42,texelRoughness.g));\n  #endif
-  #ifdef WET_LANES
-  float wU=vWetUV.x, wEdge=min(wU,1.-wU), wGut=1.-smoothstep(.0,.07,wEdge), wLf=fract(wU*WET_LANES), wTrk=(1.-smoothstep(.022,.08,min(abs(wLf-.29),abs(wLf-.71))))*step(.06,wEdge);
+  #if defined(WET_LANES)||defined(WET_BLVD)
+  #ifdef WET_BLVD
+  float wAx=abs(vWetP.x), wOn=step(3.3,wAx)*step(wAx,13.7)+step(19.3,wAx)*step(wAx,29.8), wU=clamp(wAx<16.5?(wAx-3.3)/10.4:(wAx-19.3)/10.5,0.,1.), wLn=3.; // express 3.3-13.7 m, local 19.3-29.8 m each side, three lanes each
+  #else
+  float wOn=1., wU=vWetUV.x, wLn=WET_LANES;
+  #endif
+  float wEdge=min(wU,1.-wU), wGut=wOn*(1.-smoothstep(.0,.07,wEdge)), wLf=fract(wU*wLn), wTrk=wOn*(1.-smoothstep(.022,.08,min(abs(wLf-.29),abs(wLf-.71))))*step(.06,wEdge);
   roughnessFactor*=1.-.22*wTrk; diffuseColor.rgb*=1.-.08*wTrk; // rubbered-in wheel paths: darker and polished
-  wetPud=uWetK*clamp(wetPud*(1.-.7*wTrk)+wGut*.9+(1.-smoothstep(.0,.28,wEdge))*.3*wetPud,0.,1.); // the crown sheds water toward the gutters; tires squeeze the wheel paths
+  wetPud=uWetK*clamp(wetPud*(1.-.7*wTrk)+wGut*.9+wOn*(1.-smoothstep(.0,.28,wEdge))*.3*wetPud,0.,1.); // the crown sheds water toward the gutters; tires squeeze the wheel paths
   roughnessFactor=mix(roughnessFactor,.05,uWetK*wGut*.85);
+  #ifdef WET_W
+  { float al=vWetUV.y*24., gz=abs(mod(al,31.)-15.5), em=wEdge*WET_W, gr=step(gz,.45)*step(.06,em)*step(em,.52); // storm-drain grate in the gutter: cast frame, slots across the flow
+    float slot=step(.45,fract(al*11.))*step(gz,.38)*step(.12,em)*step(em,.46);
+    diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.13,.13,.14),vec3(.008),slot),gr); roughnessFactor=mix(roughnessFactor,.55-.3*uWetK,gr); wetPud*=1.-gr; }
+  #endif
   #endif
   diffuseColor.rgb*=1.-uWetK*(.32+.38*wetPud);`;
   const ripple=`#include <normal_fragment_maps>
@@ -770,7 +780,7 @@ vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings
   #ifndef WET_LITE
   if(uWetK>.5){ float rf=1.-smoothstep(9.,30.,wetD); if(rf>0.){ vec2 rp=wRipple(vWetP.xz*2.4,uWetT*3.)*rf*(.4+.6*wetPud); normal=normalize(normal+(viewMatrix*vec4(rp.x,0.,rp.y,0.)).xyz*.07); } }
   #endif
-  #ifdef WET_LANES
+  #if defined(WET_LANES)||defined(WET_BLVD)
   { float ag=1.-smoothstep(3.,11.,wetD); if(ag>0.){ vec2 cell=floor(vWetP.xz*40.); vec2 h=wH22(cell)-.5; float tip=step(.8,wH12(cell+7.31)); // raised aggregate: a few stones per 10 cm catch grazing light
     normal=normalize(normal+(viewMatrix*vec4(h.x,0.,h.y,0.)).xyz*(.22*tip+.05)*ag); } }
   #endif`;
@@ -3207,16 +3217,17 @@ function fleetGeo(D,far){ const lot=far===2, key=D.id+(lot?'_lot':far?'_far':'')
   { const q=fleetCab(D,c1-.01); bx(P.black,q.gb*2,.035,.1,0,q.b+.02,c1-.04); } // cowl gasket at the foot of the windscreen
   // wheel openings: black inner wheelhouse liners so the opening reads dark above the tire, then tires and wheels
   const axles=[]; // near level: each axle (both wheels) is one vertex-coloured mesh that spins about the axle line, so traffic wheels turn without extra draw calls
-  D.axles.forEach(([az,r,tw])=>{ const Ro=r+.06, A=[]; [1,-1].forEach(sd=>{ const sec=fleetSection(D,az), xi=Math.min(sec.hw-.06,D.track-tw/2-.05), w=sec.hw-.02-xi;
+  D.axles.forEach(([az,r,tw],ai)=>{ const Ro=r+.06, A=[], front=ai===D.axles.length-1; [1,-1].forEach(sd=>{ const sec=fleetSection(D,az), xi=Math.min(sec.hw-.06,D.track-tw/2-.05), w=sec.hw-.02-xi;
       at(P.black,new THREE.CylinderGeometry(Ro-.008,Ro-.008,w,far?10:18,1,true,0,Math.PI).rotateZ(Math.PI/2),sd*(xi+w/2),r*.97,az);
       if(far){ const tg=new THREE.CylinderGeometry(r,r,tw,lot?8:10); tg.rotateZ(Math.PI/2); tg.translate(sd*D.track,r,az); P.tire.push(tg);
         at(P.rim,new THREE.CylinderGeometry(r*.68,r*.68,.02,10).rotateZ(Math.PI/2),sd*(D.track+tw/2-.035),r,az); return; }
-      const hx=sd*(D.track+tw/2), put=(g,hex,x,y,z,rx)=>{ if(rx) g.rotateX(rx); g.translate(x,y,z); A.push(geoTint(g,hex)); };
+      const W=front?[]:A, cx=front?sd*D.track:0, hx=sd*(D.track+tw/2), put=(g,hex,x,y,z,rx)=>{ if(rx) g.rotateX(rx); g.translate(x-cx,y,z); W.push(geoTint(g,hex)); }; // front wheels: one mesh each, centred on its own hub so it can steer
       put(tireGeo(r,tw,20,false).rotateZ(Math.PI/2),0x0c0c0d,sd*D.track,0,0);
       put(new THREE.CylinderGeometry(r*.68,r*.68,.02,20).rotateZ(Math.PI/2),0x9ea4ac,hx-sd*.035,0,0);
       put(new THREE.CylinderGeometry(r*.2,r*.2,.03,10).rotateZ(Math.PI/2),0x16171a,hx-sd*.02,0,0); // centre cap
-      for(let k=0;k<6;k++){ const a=k/6*Math.PI*2; put(new THREE.BoxGeometry(.012,r*.18,r*.06),0x0b0c0e,hx-sd*.024,Math.cos(a)*r*.44,Math.sin(a)*r*.44,a); } }); // six vents in the steel wheel
-    if(A.length){ const g=mergeGeos(A); g.computeBoundingSphere(); g.userData.shared=true; axles.push({geo:g,y:r,z:az}); } });
+      for(let k=0;k<6;k++){ const a=k/6*Math.PI*2; put(new THREE.BoxGeometry(.012,r*.18,r*.06),0x0b0c0e,hx-sd*.024,Math.cos(a)*r*.44,Math.sin(a)*r*.44,a); } // six vents in the steel wheel
+      if(front){ const g=mergeGeos(W); g.computeBoundingSphere(); g.userData.shared=true; axles.push({geo:g,x:cx,y:r,z:az,steer:true}); } });
+    if(A.length){ const g=mergeGeos(A); g.computeBoundingSphere(); g.userData.shared=true; axles.push({geo:g,x:0,y:r,z:az}); } });
   // lamps: recessed housing -> reflector -> emitter -> lens; tail cluster with a lit element inside a dark border
   const Lm=D.lamp, back=(x,y0,y1,front)=>{ for(let d=0;d<.25;d+=.004){ const q=fleetSection(D,front?zB-d:zA+d); if(x<=q.hw-.012&&y1<=q.deck-.012&&y0>=q.lo+.005) return d; } return .25; }; // setback onto the rounded end
   const hB=back(Lm.hx+Lm.hw/2,Lm.hy-Lm.hh/2,Lm.hy+Lm.hh/2,true), tB=back(Lm.tx+Lm.tw/2,Lm.ty-Lm.th/2,Lm.ty+Lm.th/2,false), gB=back(D.grille[0]/2,D.grille[2]-D.grille[1]/2,D.grille[2]+D.grille[1]/2,true);
@@ -3255,16 +3266,19 @@ function fleetPaint(color){ return FLEET_PAINT[color]||(FLEET_PAINT[color]=Objec
 function buildTrafficCar(color,kind){
   const id=kind||FLEET_PICK[FLEET_N++%FLEET_PICK.length], D=FLEET.find(d=>d.id===id), g=new THREE.Group(), paint=fleetPaint(color);
   const M={paint,glass:trafficGlassM,black:blackM,lamp:FLEET_LAMP_M,lens:LENS_M,tire:tireM,rim:TRAFFIC_RIM_M};
-  const wheels=[], lvl=far=>{ const o=new THREE.Group(), G=fleetGeo(D,far); Object.keys(G).forEach(k=>{ if(k[0]!=='_') o.add(new THREE.Mesh(G[k],M[k])); });
-    (G._axles||[]).forEach(a=>{ const w=new THREE.Mesh(a.geo,FLEET_WHEEL_M); w.position.set(0,a.y,a.z); o.add(w); wheels.push(w); }); return o; }; // spun by poseTraffic via rotation.x
+  const wheels=[], steers=[], lvl=far=>{ const o=new THREE.Group(), G=fleetGeo(D,far); Object.keys(G).forEach(k=>{ if(k[0]!=='_') o.add(new THREE.Mesh(G[k],M[k])); });
+    (G._axles||[]).forEach(a=>{ const w=new THREE.Mesh(a.geo,FLEET_WHEEL_M), h=a.steer?new THREE.Group():w; if(a.steer){ h.add(w); steers.push(h); } h.position.set(a.x,a.y,a.z); o.add(h); wheels.push(w); }); return o; }; // spun by poseTraffic via rotation.x; front hubs steer
   const lod=new THREE.LOD(); lod.addLevel(lvl(false),0); lod.addLevel(lvl(true),PHONE?24:34); g.add(lod);
   const Lm=D.lamp, tails=[]; [[Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[-Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9],[-Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9]].forEach((a,i)=>{ const s=glowSprite(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); if(i>1) tails.push(s); });
   g.add(shadowPlane(2.5,D.L+.9)); rigLights(g,null,true);
-  return {group:g,wheels,tails,brake:0,design:D.id};
+  return {group:g,wheels,steers,tails,brake:0,steer:0,design:D.id};
 }
 // brake lamps for traffic: the tail glow swells while the car is shedding speed (lights, crossings, a racer cutting in)
 function trafficBrake(o,dt){ const m=o.m; if(!m||!m.tails||!(dt>0)) return; const pv=o._bv===undefined?o.v:o._bv, dec=(pv-o.v)/dt; o._bv=o.v;
-  m.brake+=(((dec>1.2||Math.abs(o.v)<.5)?1:0)-m.brake)*Math.min(1,dt*8); const sc=.9*(1+.85*m.brake); m.tails[0].scale.setScalar(sc); m.tails[1].scale.setScalar(sc); }
+  m.brake+=(((dec>1.2||Math.abs(o.v)<.5)?1:0)-m.brake)*Math.min(1,dt*8); const sc=.9*(1+.85*m.brake); m.tails[0].scale.setScalar(sc); m.tails[1].scale.setScalar(sc);
+  // steering from the same motion the car is posed with: lateral speed over forward speed (a lane change), eased like a driver's hands
+  const lat=o.lane!==undefined?o.lane:o.x, px=o._bx===undefined?lat:o._bx; o._bx=lat; const tgt=clamp(-Math.sign(o.v||1)*Math.atan2((lat-px)/dt,Math.max(Math.abs(o.v),3))*2.2,-.45,.45);
+  m.steer+=(tgt-m.steer)*Math.min(1,dt*5); if(m.steers) for(let i=0;i<m.steers.length;i++) m.steers[i].rotation.y=m.steer; }
 
 const UP=new THREE.Vector3(0,1,0);
 /* makeTrack(pts,W,H,o): o.up = one up vector per point (vertical loops: the road's up rolls over the top, R = T x U, and the
@@ -3800,7 +3814,7 @@ function buildBlvd(){
     for(let i=0;i<7;i++){ g.fillStyle=`rgba(${8+Math.random()*10|0},${9+Math.random()*10|0},${12+Math.random()*10|0},.55)`; g.fillRect(Math.random()*w,Math.random()*h,40+Math.random()*140,20+Math.random()*90); }
     g.strokeStyle='rgba(5,5,6,.6)'; g.lineWidth=1.4; for(let i=0;i<12;i++){ g.beginPath(); let x=Math.random()*w,y=Math.random()*h; g.moveTo(x,y); for(let k=0;k<6;k++){ x+=(Math.random()-.5)*50; y+=Math.random()*40; g.lineTo(x,y); } g.stroke(); }
   }),true);
-  const asphaltM=wetRoad(new THREE.MeshStandardMaterial({map:asphaltTex,roughness:.5,metalness:.12}));
+  const asphaltM=wetRoad(new THREE.MeshStandardMaterial({map:asphaltTex,roughness:.5,metalness:.12}),'blvd');
   const lotM=wetRoad(new THREE.MeshStandardMaterial({map:null,color:0x9aa0aa,roughness:.7,metalness:.05}));
   const concreteM=new THREE.MeshStandardMaterial({color:0x5b616b,roughness:.9});
   const curbM=new THREE.MeshStandardMaterial({color:0x4a4f57,roughness:.92});
@@ -4449,7 +4463,7 @@ function buildCity(C){
     [[.06,.12,.3,.14],[.56,.6,.26,.1]].forEach(([u,v,du,dv])=>{ g.fillStyle='rgba(36,39,44,.75)'; g.fillRect(w*u,h*v,w*du,h*dv); g.strokeStyle='rgba(8,9,11,.85)'; g.lineWidth=1.5; g.strokeRect(w*u,h*v,w*du,h*dv); }); // patches
     [[.5,.35],[.19,.82]].forEach(([u,v])=>{ g.fillStyle='#0c0d10'; g.beginPath(); g.arc(w*u,h*v,11,0,7); g.fill(); g.strokeStyle='#3a3e45'; g.lineWidth=2; g.stroke(); g.strokeStyle='#23262b'; g.lineWidth=1; for(let k=-8;k<=8;k+=4){ g.beginPath(); g.moveTo(w*u-8,h*v+k); g.lineTo(w*u+8,h*v+k); g.stroke(); } }); // manhole covers
     g.fillStyle='rgba(0,0,0,.14)'; for(let i=0;i<5;i++) g.fillRect(w*(.18+i*.15),0,12,h); }),true);
-  const roadMat=wetRoad(new THREE.MeshStandardMaterial({map:roadTex,roughness:.45,metalness:.15,side:THREE.DoubleSide}),3);
+  const roadMat=wetRoad(new THREE.MeshStandardMaterial({map:roadTex,roughness:.45,metalness:.15,side:THREE.DoubleSide}),3,2*W+.6);
   ribbon(tr,S,-W-.3,W+.3,.01,.01,roadMat,24);
   roadStuds(tr,S,[.34,.66].map(u=>-W-.3+(2*W+.6)*u),0x9098a4,9);
   // sidewalks: 1.4 m concrete slabs with joints, a strip of brick pavers at the curb, weathering; granite curb
@@ -5120,7 +5134,7 @@ function sceneKit(o){
   K.at=(s,x,dy)=>{ frame(s,K.f,K.tr); orientQ(K.f,K.q,K.basis,K.nr); return K.pv.copy(K.f.p).addScaledVector(K.f.r,x||0).setY(K.f.p.y+(dy||0)); };
   // road, curbs, sidewalks; skip(p) leaves the sidewalk off (bridges, tunnels)
   K.road=(opts)=>{ opts=opts||{}; const tr=K.tr, W=tr.W;
-    const mat=wetRoad(new THREE.MeshStandardMaterial({map:streetTex(opts.tex),roughness:.45,metalness:.15,side:THREE.DoubleSide}),opts.tex&&opts.tex.center?2:3);
+    const mat=wetRoad(new THREE.MeshStandardMaterial({map:streetTex(opts.tex),roughness:.45,metalness:.15,side:THREE.DoubleSide}),opts.tex&&opts.tex.center?2:3,2*W+.6);
     ribbon(tr,S,-W-.3,W+.3,.01,.01,mat,24);
     if(opts.studs!==false){ const yc=opts.tex&&opts.tex.center; roadStuds(tr,S,yc?[0]:[.34,.66].map(u=>-W-.3+(2*W+.6)*u),yc?0xb08030:0x9098a4,yc?11:9); } // amber between a double yellow
     const walkM=new THREE.MeshStandardMaterial({color:opts.walk||0x3a3d44,roughness:.9,side:THREE.DoubleSide}), curbM=new THREE.MeshStandardMaterial({color:opts.curb||0x6e737c,roughness:.85,side:THREE.DoubleSide});

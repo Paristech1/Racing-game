@@ -751,13 +751,16 @@ const WETFX=(()=>{ const N=PHONE?8:16, CARS_N=4;
   const pars=`#define WET_N ${N}\n${PHONE?'#define WET_LITE\n':''}varying vec3 vWetP; varying vec2 vWetUV; uniform float uWetK,uWetT,uWetS; uniform vec4 uWetTune,uWL[WET_N]; uniform vec3 uWC[WET_N];
 vec2 wH22(vec2 p){ vec3 p3=fract(p.xyx*vec3(.1031,.1030,.0973)); p3+=dot(p3,p3.yzx+19.19); return fract((p3.xx+p3.yz)*p3.zy); }
 float wH12(vec2 p){ vec3 p3=fract(p.xyx*.1031); p3+=dot(p3,p3.yzx+19.19); return fract((p3.x+p3.y)*p3.z); }
+float wNo(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(wH12(i),wH12(i+vec2(1.,0.)),f.x),mix(wH12(i+vec2(0.,1.)),wH12(i+vec2(1.)),f.x),f.y); }
+float wF(vec2 p){ return .55*wNo(p)+.3*wNo(p*2.07+11.)+.15*wNo(p*4.3-7.); }
+vec3 wOilC(float nm,float mu){ float ct=sqrt(max(1.-(1.-mu*mu)/2.1,0.)); return 1.-cos(6.2832*2.*1.45*nm*ct/vec3(630.,540.,460.)); } // oil on water, two-beam interference at red, green and blue (glsl-studies materials/06 thinfilm, 16 spectral bins cut to 3); mean 1 so it tints without adding light
 vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings, 3x3 cells (port of Threejs-Punk rainRipples.js)
   for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec2 pi=p0+vec2(float(i),float(j)), v=pi+wH22(pi)-uv; float tt=fract(.3*t+wH12(pi)), d=length(v)-2.*tt;
     float d1=d-.01, d2=d+.01, a=sin(31.*d1)*smoothstep(-.6,-.3,d1)*smoothstep(0.,-.3,d1), b=sin(31.*d2)*smoothstep(-.6,-.3,d2)*smoothstep(0.,-.3,d2);
     c+=v/max(length(v),1e-4)*((b-a)/.02)*(1.-tt)*(1.-tt)*.5; }
   return c/9.; }
 `;
-  const darken=`#include <roughnessmap_fragment>\n  float wetPud=0.;\n  #ifdef USE_ROUGHNESSMAP\n  wetPud=uWetK*(1.-smoothstep(.12,.42,texelRoughness.g));\n  #endif
+  const darken=`#include <roughnessmap_fragment>\n  float wetPud=0.;\n  #ifdef USE_ROUGHNESSMAP\n  wetPud=uWetK*(1.-smoothstep(.12,.42,texelRoughness.g));\n  #endif\n  float wOilM=0.;
   #if defined(WET_LANES)||defined(WET_BLVD)
   #ifdef WET_BLVD
   float wAx=abs(vWetP.x), wOn=step(3.3,wAx)*step(wAx,13.7)+step(19.3,wAx)*step(wAx,29.8), wU=clamp(wAx<16.5?(wAx-3.3)/10.4:(wAx-19.3)/10.5,0.,1.), wLn=3.; // express 3.3-13.7 m, local 19.3-29.8 m each side, three lanes each
@@ -766,6 +769,9 @@ vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings
   #endif
   float wEdge=min(wU,1.-wU), wGut=wOn*(1.-smoothstep(.0,.07,wEdge)), wLf=fract(wU*wLn), wTrk=wOn*(1.-smoothstep(.022,.08,min(abs(wLf-.29),abs(wLf-.71))))*step(.06,wEdge);
   roughnessFactor*=1.-.22*wTrk; diffuseColor.rgb*=1.-.08*wTrk; // rubbered-in wheel paths: darker and polished
+  { float wDust=(1.-uWetK)*wOn*(1.-wTrk)*(.3+.7*(1.-smoothstep(0.,.35,wEdge)))*smoothstep(.4,.75,wF(vWetP.xz*.9)); // dry: road dust settles toward the gutters and between the lanes, the wheel paths stay swept (glsl-studies wear/09)
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.15,.135,.11),wDust*.33); roughnessFactor=mix(roughnessFactor,.95,wDust); }
+  wOilM+=uWetK*wTrk*.6*smoothstep(.45,.7,wF(vWetP.xz*.5+3.)); // engine drip collects in the wheel paths
   wetPud=uWetK*clamp(wetPud*(1.-.7*wTrk)+wGut*.9+wOn*(1.-smoothstep(.0,.28,wEdge))*.3*wetPud,0.,1.); // the crown sheds water toward the gutters; tires squeeze the wheel paths
   roughnessFactor=mix(roughnessFactor,.05,uWetK*wGut*.85);
   #ifdef WET_W
@@ -774,6 +780,7 @@ vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings
     diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.13,.13,.14),vec3(.008),slot),gr); roughnessFactor=mix(roughnessFactor,.55-.3*uWetK,gr); wetPud*=1.-gr; }
   #endif
   #endif
+  wOilM=clamp(wOilM+wetPud*smoothstep(.5,.72,wF(vWetP.xz*.21)),0.,1.); // oil floats on the standing water in patches
   diffuseColor.rgb*=1.-uWetK*(.32+.38*wetPud);`;
   const ripple=`#include <normal_fragment_maps>
   float wetD=length(vWetP-cameraPosition);
@@ -790,12 +797,15 @@ vec2 wRipple(vec2 uv,float t){ vec2 p0=floor(uv), c=vec2(0.); // expanding rings
     vec3 wN=normalize((vec4(normal,0.)*viewMatrix).xyz), V=normalize(vWetP-cameraPosition), R=reflect(V,wN);
     vec2 Rh=R.xz/max(length(R.xz),1e-4);
     float kA=mix(uWetTune.x,5200.,wetPud), kE=mix(uWetTune.y,420.,wetPud), en=mix(1.,1.3,wetPud), F=.05+(uWetTune.z-.05)*pow(1.-clamp(-dot(V,wN),0.,1.),5.);
+    float oilK=wOilM*(1.-smoothstep(14.,50.,wetD)); vec3 oilT=vec3(1.);
+    if(oilK>.01){ float mu=clamp(-V.y,.05,1.), nm=140.+620.*wF(vWetP.xz*.33+vec2(uWetT*.012,-uWetT*.008)+1.7*vec2(wNo(vWetP.xz*.8+4.),wNo(vWetP.xz*.8-9.))); // thickness swirls and drifts
+      oilT=mix(vec3(1.),wOilC(nm,mu),oilK*.9); reflectedLight.indirectSpecular*=oilT; reflectedLight.indirectSpecular+=oilK*oilT*vec3(.012,.014,.02)*F; }
     vec3 acc=vec3(0.);
     for(int i=0;i<WET_N;i++){ vec4 L=uWL[i]; if(L.w<=0.) continue;
       vec3 Ld=L.xyz-vWetP; float dl=length(Ld); Ld/=dl;
       float ca=dot(Rh,Ld.xz/max(length(Ld.xz),1e-4)), dE=R.y-Ld.y;
       acc+=uWC[i]*(L.w*exp(-(1.-ca)*kA-dE*dE*kE)*(.3+.7*smoothstep(6.,28.,dl))/(1.+dl*dl*.00009)); } // near lights cover a huge footprint: ease them off
-    reflectedLight.indirectSpecular+=min(acc*en*F*uWetS,vec3(.9))*(1.-smoothstep(.55,.9,roughnessFactor)); // clamp: a lamp right overhead must not white out the lane
+    reflectedLight.indirectSpecular+=min(acc*en*F*uWetS*oilT,vec3(.9))*(1.-smoothstep(.55,.9,roughnessFactor)); // clamp: a lamp right overhead must not white out the lane
   }`;
   function obc(sh){ Object.assign(sh.uniforms,{uWL,uWC,uWetK,uWetT,uWetS,uWetTune});
     sh.vertexShader=vert[0]+'\n'+sh.vertexShader.replace('#include <project_vertex>',vert[1]);
@@ -3362,7 +3372,22 @@ function ribbon(tr,S,offA,offB,yA,yB,mat,vScale){
 // raised pavement markers along the lane lines: tiny unlit studs that pick out the lanes at night. Keep their color
 // under the bloom threshold: a sub-pixel stud feeding the bloom mips smears into dark blocks around it
 const STUD_GEO=new THREE.BoxGeometry(.14,.04,.09), XAX=new THREE.Vector3(1,0,0);
-function roadStuds(tr,S,offs,col,every){ const mat=new THREE.MeshBasicMaterial({color:col,toneMapped:false}), step=Math.max(1,Math.round((every||12)/tr.ds)), q=new THREE.Quaternion(), rv=new THREE.Vector3(), one=new THREE.Vector3(1,1,1), arr=[];
+/* RETRO (glsl-studies optics/04 corner-cube retroreflector): a corner cube sends light back along the way it came, so a stud
+   is brightest when the eye sits near the lamp that lights it, not at the mirror angle. The player's headlamps feed
+   uRetro (xyz = lamp, w = strength) and uRetroF (the car's forward); studs shine in a tight lobe where the camera, the stud
+   and the headlamp line up, inside the beam and fading with distance. Unlit studs keep their old flat colour. */
+const RETRO={u:{uRetro:{value:new THREE.Vector4(0,0,0,0)},uRetroF:{value:new THREE.Vector3(0,0,1)}}, hp:new THREE.Vector3(), fz:new THREE.Vector3(),
+  frame(r,scene){ const g=r&&r.m&&r.m.group, U=this.u; if(!g||g.parent!==scene||!g.visible){ U.uRetro.value.w=0; return; }
+    g.updateMatrixWorld(); this.fz.setFromMatrixColumn(g.matrixWorld,2).normalize(); this.hp.copy(g.position).addScaledVector(this.fz,2.3); U.uRetro.value.set(this.hp.x,this.hp.y+.7,this.hp.z,1); U.uRetroF.value.copy(this.fz); },
+  mat(color){ const m=new THREE.MeshBasicMaterial({color,toneMapped:false}), U=this.u;
+    m.onBeforeCompile=sh=>{ Object.assign(sh.uniforms,U);
+      sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vRtP;').replace('#include <project_vertex>','#include <project_vertex>\n{ vec4 rp4=vec4(transformed,1.0);\n#ifdef USE_INSTANCING\nrp4=instanceMatrix*rp4;\n#endif\nvRtP=(modelMatrix*rp4).xyz; }');
+      sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vRtP; uniform vec4 uRetro; uniform vec3 uRetroF;').replace('#include <color_fragment>',`#include <color_fragment>
+  { vec3 toC=cameraPosition-vRtP, toL=uRetro.xyz-vRtP; float dl=length(toL), lobe=pow(max(dot(toC,toL)/max(length(toC)*dl,1e-4),0.),160.);
+    float beam=smoothstep(2.,10.,dot(-toL,uRetroF))*step(dl,90.)/(1.+dl*dl/1500.); // inside the headlamp beam, ahead of the car
+    diffuseColor.rgb*=.72+1.15*lobe*beam*uRetro.w; }`); };
+    m.customProgramCacheKey=()=>'retroStud'; return m; }};
+function roadStuds(tr,S,offs,col,every){ const mat=RETRO.mat(col), step=Math.max(1,Math.round((every||12)/tr.ds)), q=new THREE.Quaternion(), rv=new THREE.Vector3(), one=new THREE.Vector3(1,1,1), arr=[];
   for(let i=0;i<tr.N;i+=step){ const p=tr.pts[i], r=tr.R[i]; rv.set(r.x,0,r.z).normalize(); q.setFromUnitVectors(XAX,rv);
     offs.forEach(o=>arr.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x+r.x*o,p.y+.035,p.z+r.z*o),q,one))); }
   return instAll(S,STUD_GEO,mat,arr); }
@@ -3753,6 +3778,20 @@ function facWin(mat,style){ const S=FW_STYLE[style]; if(!S) return mat;
   vec3 frameC=mix(vec3(.03,.035,.045),diffuseColor.rgb*.5,resi);
   vec3 acC=vec3(.18,.19,.2)*(.75+.25*step(.5,fract(wuv.y*30.)));
   vec3 paneD=mix(mix(mix(vec3(.01,.012,.016),coverC*.35*(1.-litR),cover),frameC,sash),acC,ac);
+  { // masonry in wall coordinates: Flemish-bond brick (stretcher, glazed header, every course shifted half a unit) and coursed ashlar, mortar recessed (glsl-studies construction/08, 12); rain runs dark down the wall from every sill (wear/16)
+    float msk=(1.-smoothstep(.012,.03,max(length(dPx),length(dPy))))*(1.-roof)*step(.5,kind)*step(kind,2.5), mu=dot(vFwP,vec3(N.z,0.,-N.x)), mv=vFwP.y;
+    float brk=1., hdr=0., tint=1., hgt=0.; vec3 mortC=vec3(.12,.11,.095);
+    if(kind<1.5){ float crs=floor(mv/.0775), ly=mv-crs*.0775, uu=mu+mod(crs,2.)*.16875, lx=mod(uu,.3375), hd=step(.2225,lx);
+      brk=smoothstep(.0045,.0065,min(min(min(lx,.3375-lx),abs(lx-.2225)),min(ly,.0775-ly))); float bh=fwH(vec2(floor(uu/.3375)*2.+hd,crs)+seed);
+      hdr=hd*step(.35,bh); tint=.66+.7*bh; hgt=-.004*(1.-brk); }
+    else { float crs=floor(mv/.34), rh=fwH(vec2(crs,seed)), len=.6+.6*rh, ux=mu/len+rh*7., bi=floor(ux), fx=(ux-bi)*len, ly=mv-crs*.34;
+      brk=smoothstep(.003,.0055,min(min(fx,len-fx),min(ly,.34-ly))); tint=.78+.4*fwH(vec2(bi,crs)+seed*1.3); mortC=vec3(.1,.095,.085); hgt=-.005*(1.-brk); }
+    diffuseColor.rgb=mix(diffuseColor.rgb,mix(mortC,diffuseColor.rgb*tint*mix(vec3(1.),vec3(.7,.72,.82),hdr),brk),msk*(1.-pane));
+    roughnessFactor=mix(roughnessFactor,mix(.9,.5,hdr),msk*brk*(1.-pane));
+    vec3 bR1=cross(dPy,N), bR2=cross(N,dPx); float bDet=dot(dPx,bR1); vec3 bG=sign(bDet)*(dFdx(hgt)*bR1+dFdy(hgt)*bR2); // screen-space bump: the joints sit back from the brick face
+    normal=normalize(mix(normal,(viewMatrix*vec4(normalize(abs(bDet)*N-bG),0.)).xyz,msk*(1.-pane)));
+    float ds=cuv.y<.5?.2-cuv.y:1.2-cuv.y, col=fwH(vec2(floor(mu*38.),cid.y)+seed), run=step(.12,cuv.x)*step(cuv.x,.88)*step(.45,col)*exp(-max(ds,0.)*4.5)*(.5+.5*fwH(cid+seed))*step(kind,2.5)*step(.5,kind)*(1.-roof)*(1.-pane);
+    diffuseColor.rgb*=1.-.4*run*(1.-lod*.7); }
   diffuseColor.rgb=mix(diffuseColor.rgb,paneD,pane*(1.-lod*.85));
   roughnessFactor=mix(roughnessFactor,.3,glassM); metalnessFactor=mix(metalnessFactor,.1,glassM);
   totalEmissiveRadiance+=emissive*((winE+skyR)*pane-1.0); }`); };
@@ -8047,6 +8086,7 @@ if(DEV) window.AHDEV={
   state:()=>({mode,ev:EV&&EV.id,L:TR&&TR.L,wet:LOOK.wet}),
   pick:id=>{ const i=EVENTS.findIndex(e=>e.id===id); if(i<0) return false; EVI=i; if(mode==='events') renderEvent(0,true); return true; },
   dry:()=>setWeather(false), wet:()=>setWeather(true),
+  studs:()=>{ const out={n:0,near:null}, r=player||racers[0], m4=new THREE.Matrix4(), v=new THREE.Vector3(); let best=1e9; if(RS) RS.traverse(o=>{ if(o.isInstancedMesh&&o.material.customProgramCacheKey&&o.material.customProgramCacheKey()==='retroStud'){ out.n+=o.count; for(let i=0;i<o.count;i++){ o.getMatrixAt(i,m4); v.setFromMatrixPosition(m4); const d=v.distanceToSquared(r.m.group.position); if(d<best&&v.clone().sub(r.m.group.position).dot(new THREE.Vector3(0,0,1).applyQuaternion(r.m.group.quaternion))>14){ best=d; out.near=v.toArray(); } } } }); return out; }, // look-dev: how many retro studs, and the nearest one ahead of the player
   cam:(p,l,fov)=>{ DEV.hold={p,l,fov}; },
   track:(s,x,h,back,ahead,fov)=>{ const F=mkF(); frame(s-(back||0),F); const P=F.p.clone().addScaledVector(F.r,x||0); P.y+=h||2;
     frame(s+(ahead||30),F); const Lk=F.p.clone(); Lk.y+=1; DEV.hold={p:P.toArray(),l:Lk.toArray(),fov}; return DEV.hold; },
@@ -8128,7 +8168,7 @@ function draw(scene){
   if(DEV&&DEV.hold&&scene!==studio){ const H=DEV.hold; cam.position.fromArray(H.p); cam.lookAt(H.l[0],H.l[1],H.l[2]); if(H.fov&&cam.fov!==H.fov){ cam.fov=H.fov; cam.updateProjectionMatrix(); } }
   if(scene.userData.dome) scene.userData.dome.position.copy(cam.position);
   const clr=CLEAR&&scene!==studio, fog0=scene.fog, fd0=clr&&fog0&&fog0.isFogExp2?fog0.density:0; if(fd0) fog0.density=fd0*CLR.fog; // Clear: thinner fog for this frame only (restored after the render, so levels that animate their fog are unaffected)
-  if(scene!==studio) WETFX.frame(scene,cam,racers,traffic); // wet roads: pick the lamps and car lights the road reflects this frame
+  if(scene!==studio){ WETFX.frame(scene,cam,racers,traffic); RETRO.frame(player||racers[0],scene); } // wet roads: pick the lamps and car lights the road reflects this frame
   { const f=scene.fog; CULL.far=!f?Infinity:f.isFogExp2?(f.density>0?2.6/f.density:Infinity):f.far; cam.getWorldPosition(CULL_V); CULL.x=CULL_V.x; CULL.y=CULL_V.y; CULL.z=CULL_V.z; cam.getWorldDirection(CULL_V); CULL.fx=CULL_V.x; CULL.fy=CULL_V.y; CULL.fz=CULL_V.z; }
   const racing=mode==='race'&&!!composer&&glowOn; if(racing!==DRAW_RACING){ DRAW_RACING=racing; document.body.classList.toggle('racing',racing); } // CSS grain off while racing, shader grain instead
   if(gradePass){ const u=gradePass.uniforms, pl=mode==='race'&&player?player:null;

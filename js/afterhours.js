@@ -1029,6 +1029,11 @@ const PLATE_CACHE={};
 function plateTex(txt){ if(PLATE_CACHE[txt]) return PLATE_CACHE[txt]; const c=canvasTex(256,64,(g,w,h)=>{ g.fillStyle='#e9ecef'; g.fillRect(0,0,w,h); g.strokeStyle='#1a2a4a'; g.lineWidth=4; g.strokeRect(3,3,w-6,h-6);
   g.fillStyle='#1a2a4a'; g.font='800 38px "Arial Narrow",Arial,sans-serif'; g.textAlign='center'; g.textBaseline='middle'; g.fillText(txt,w/2,h/2+3,w*.86); g.font='700 10px Arial'; g.fillText('PENNSYLVANIA',w/2,10); });
   return (PLATE_CACHE[txt]=CT(c)); }
+// car lamp halo: a tight core with a faint skirt instead of the soft ball glowTex gives (that read as a milky disc over the grille and
+// tail panel up close), and it thins out as the camera gets near so close-ups and the mirror view keep the bodywork readable
+const lampTex=new THREE.CanvasTexture(canvasTex(64,64,(g)=>{const r=g.createRadialGradient(32,32,0,32,32,32);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.1,'rgba(255,255,255,.8)');r.addColorStop(.22,'rgba(255,255,255,.28)');r.addColorStop(.5,'rgba(255,255,255,.06)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,64,64);})), _lgV=new THREE.Vector3();
+function lampGlow(c,s){ const m=new THREE.Sprite(fogAdd(new THREE.SpriteMaterial({map:lampTex,color:c,blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}))); m.scale.set(s,s,s);
+  m.onBeforeRender=(r,sc,cam)=>{ m.getWorldPosition(_lgV); m.material.opacity=lerp(.25,1,clamp((cam.position.distanceTo(_lgV)-2.5)/5,0,1)); }; return m; }
 function glowSprite(c,s){ const m=new THREE.Sprite(fogAdd(new THREE.SpriteMaterial({map:glowTex,color:c,blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}))); m.scale.set(s,s,s); return m; }
 const SHADOW_MAT=new THREE.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false});
 function shadowPlane(w,l){ const sh=new THREE.Mesh(new THREE.PlaneGeometry(w,l),SHADOW_MAT); sh.rotation.x=-Math.PI/2; sh.position.y=.02; return sh; }
@@ -1213,7 +1218,7 @@ function carKit(g){
   K.add=(geo,m,x,y,z)=>{ const o=new THREE.Mesh(geo,m); o.position.set(x||0,y||0,z||0); g.add(o); return o; };
   K.tube=(pts,r,m,seg,rs)=>K.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(p[0],p[1],p[2]))),seg||36,r,rs||8,false),m);
   K.lens=(x,y,z,sx,sy,sz,rx,ry)=>{ const l=K.add(new THREE.SphereGeometry(1,18,10),LENS_M,x,y,z); l.scale.set(sx,sy,sz); l.rotation.set(rx||0,ry||0,0); return l; };
-  K.glow=(c,s,x,y,z)=>{ const o=glowSprite(c,s); o.position.set(x,y,z); g.add(o); return o; };
+  K.glow=(c,s,x,y,z)=>{ const o=lampGlow(c,s); o.position.set(x,y,z); g.add(o); return o; };
   K.airfoil=(chord,thick,span,m)=>{ const af=new THREE.Shape(), c=chord, t=thick; af.moveTo(0,0); af.bezierCurveTo(.03*c,.9*t,.25*c,1.2*t,.52*c,t); af.bezierCurveTo(.76*c,.7*t,.93*c,.25*t,c,0);
     af.bezierCurveTo(.86*c,-.1*t,.5*c,-.22*t,.24*c,-.22*t); af.bezierCurveTo(.08*c,-.2*t,0,-.14*t,0,0);
     const geo=new THREE.ExtrudeGeometry(af,{depth:span,bevelEnabled:true,bevelThickness:.006,bevelSize:.006,bevelSegments:3,curveSegments:16}); geo.translate(0,0,-span/2); return geo; };
@@ -3147,7 +3152,7 @@ function buildCar(def,opts){
   if(def.livery){ // original two-tone blade across each flank
     const lm=new THREE.MeshStandardMaterial({color:def.livery,roughness:.35,metalness:.2});
     [1,-1].forEach(sd=>{ const bl=new THREE.Mesh(new THREE.BoxGeometry(.02,.32,2.6),lm); bl.position.set(sd*(B.w/2+.13),B.base+.42,.35); bl.rotation.x=-.22; g.add(bl); }); }
-  [[0xcfe6ff,1.1,hx+.04,B.headY,F-.06],[0xcfe6ff,1.1,-hx-.04,B.headY,F-.06],[0xff2030,1.0,.6,B.tailY,-Rr-.06],[0xff2030,1.0,-.6,B.tailY,-Rr-.06]].forEach(a=>{ const s=glowSprite(a[0],a[1]); s.position.set(a[2],a[3],a[4]); g.add(s); });
+  [[0xcfe6ff,1.1,hx+.04,B.headY,F-.06],[0xcfe6ff,1.1,-hx-.04,B.headY,F-.06],[0xff2030,1.0,.6,B.tailY,-Rr-.06],[0xff2030,1.0,-.6,B.tailY,-Rr-.06]].forEach(a=>{ const s=lampGlow(a[0],a[1]); s.position.set(a[2],a[3],a[4]); g.add(s); });
   const cbB=B.cabBase; // cab base: [rear x, rear y, front x, front y]
   if(!cut){
     // window trim, mirrors, panel gaps, handles, skirts
@@ -3339,7 +3344,7 @@ function buildTrafficCar(color,kind){
   const wheels=[], steers=[], lvl=far=>{ const o=new THREE.Group(), G=fleetGeo(D,far); Object.keys(G).forEach(k=>{ if(k[0]!=='_') o.add(new THREE.Mesh(G[k],M[k])); });
     (G._axles||[]).forEach(a=>{ const w=new THREE.Mesh(a.geo,FLEET_WHEEL_M), h=a.steer?new THREE.Group():w; if(a.steer){ h.add(w); steers.push(h); } h.position.set(a.x,a.y,a.z); o.add(h); wheels.push(w); }); return o; }; // spun by poseTraffic via rotation.x; front hubs steer
   const lod=new THREE.LOD(); lod.addLevel(lvl(false),0); lod.addLevel(lvl(true),PHONE?24:34); g.add(lod);
-  const Lm=D.lamp, tails=[]; [[Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[-Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9],[-Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9]].forEach((a,i)=>{ const s=glowSprite(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); if(i>1) tails.push(s); });
+  const Lm=D.lamp, tails=[]; [[Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[-Lm.hx,Lm.hy,D.L/2+.05,0xdfe9ff,1.3],[Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9],[-Lm.tx,Lm.ty,-D.L/2-.06,0xff2030,.9]].forEach((a,i)=>{ const s=lampGlow(a[3],a[4]); s.position.set(a[0],a[1],a[2]); g.add(s); if(i>1) tails.push(s); });
   g.add(shadowPlane(2.5,D.L+.9)); rigLights(g,null,true);
   return {group:g,wheels,steers,tails,brake:0,steer:0,design:D.id};
 }
@@ -8146,6 +8151,7 @@ if(DEV) window.AHDEV={
   state:()=>({mode,ev:EV&&EV.id,L:TR&&TR.L,wet:LOOK.wet}),
   pick:id=>{ const i=EVENTS.findIndex(e=>e.id===id); if(i<0) return false; EVI=i; if(mode==='events') renderEvent(0,true); return true; },
   dry:()=>setWeather(false), wet:()=>setWeather(true),
+  cars:()=>CARS.map(c=>c.id), // look-dev: every playable car id, in select order
   sel:id=>{ const i=CARS.findIndex(c=>c.id===id); if(i<0) return false; sel=i; page=i; return true; }, // look-dev: choose the car the next AHDEV.race() drives
   studs:()=>{ const out={n:0,near:null}, r=player||racers[0], m4=new THREE.Matrix4(), v=new THREE.Vector3(); let best=1e9; if(RS) RS.traverse(o=>{ if(o.isInstancedMesh&&o.material.customProgramCacheKey&&o.material.customProgramCacheKey()==='retroStud'){ out.n+=o.count; for(let i=0;i<o.count;i++){ o.getMatrixAt(i,m4); v.setFromMatrixPosition(m4); const d=v.distanceToSquared(r.m.group.position); if(d<best&&v.clone().sub(r.m.group.position).dot(new THREE.Vector3(0,0,1).applyQuaternion(r.m.group.quaternion))>14){ best=d; out.near=v.toArray(); } } } }); return out; }, // look-dev: how many retro studs, and the nearest one ahead of the player
   cam:(p,l,fov)=>{ DEV.hold={p,l,fov}; },

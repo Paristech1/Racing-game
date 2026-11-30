@@ -1142,17 +1142,65 @@ function carbonMat(){ if(CARBON_M) return CARBON_M;
     for(let y=0;y<8;y++) for(let x=0;x<8;x++){ const on=((x+y)>>1)%2===0; const gr=g.createLinearGradient(x*8,y*8,x*8+(on?8:0),y*8+(on?0:8));
       gr.addColorStop(0,on?'#26292e':'#15171a'); gr.addColorStop(.5,on?'#3a3e45':'#1d2024'); gr.addColorStop(1,on?'#1c1f23':'#101214'); g.fillStyle=gr; g.fillRect(x*8,y*8,8,8); } }),true);
   tex.repeat.set(10,10);
-  return CARBON_M=new THREE.MeshPhysicalMaterial({map:tex,color:0xb8bcc4,metalness:.35,roughness:.42,clearcoat:1,clearcoatRoughness:.06,envMapIntensity:1.1});
+  CARBON_M=new THREE.MeshPhysicalMaterial({map:tex,color:0xb8bcc4,metalness:.35,roughness:.42,clearcoat:1,clearcoatRoughness:.06,envMapIntensity:1.1});
+  /* twill tows are round, not flat (glsl-studies fibres/07 carbon fibre tow): each 2x2 tow gets a normal that rolls across its
+     width, so the highlight breaks along every tow and flips where the weave goes over and under; fades before it aliases. */
+  CARBON_M.onBeforeCompile=sh=>{ sh.fragmentShader=sh.fragmentShader.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+  { vec2 cw=vUv*8., cc=floor(cw), cf=fract(cw), cfw=fwidth(cw); float on=mod(floor((cc.x+cc.y)*.5),2.), cl=1.-smoothstep(.18,.5,max(cfw.x,cfw.y));
+    vec2 tilt=mix(vec2(0.,(cf.y-.5)*2.),vec2((cf.x-.5)*2.,0.),on)*.42*cl; // the tow runs one way, the roll is across it
+    vec3 q0=dFdx(-vViewPosition), q1=dFdy(-vViewPosition); vec2 s0=dFdx(vUv), s1=dFdy(vUv); vec3 Tt=normalize(q0*s1.y-q1*s0.y), Bt=normalize(-q0*s1.x+q1*s0.x);
+    normal=normalize(normal+(Tt*tilt.x+Bt*tilt.y)); roughnessFactor*=1.-.12*cl*on; }`); };
+  CARBON_M.customProgramCacheKey=()=>'carbonTow'; return CARBON_M;
 }
 /* ---- shared kit for the sculpted cars (Kage R, Overload 3K, Volcano P1) ---- */
 const LENS_M=new THREE.MeshPhysicalMaterial({color:0xffffff,metalness:0,roughness:.02,clearcoat:1,clearcoatRoughness:.02,transparent:true,opacity:.26,depthWrite:false,envMapIntensity:2});
 const GLOSS_BLACK=new THREE.MeshPhysicalMaterial({color:0x07080a,metalness:.3,roughness:.12,clearcoat:1,clearcoatRoughness:.03});
 function rimPaint(paint,col,k){ // fresnel rim (threejs-shaders: onBeforeCompile) so the silhouette reads against a dark street
-  paint.onBeforeCompile=sh=>{ sh.uniforms.rimCol={value:new THREE.Color(col)}; sh.uniforms.rimK={value:k||.32};
+  const prevB=paint.onBeforeCompile, prevK=paint.customProgramCacheKey; // keep the CARFX paint patch if there is one
+  paint.onBeforeCompile=sh=>{ if(prevB&&prevK&&prevK()==='carFx') prevB(sh); sh.uniforms.rimCol={value:new THREE.Color(col)}; sh.uniforms.rimK={value:k||.32};
     sh.fragmentShader='uniform vec3 rimCol;\nuniform float rimK;\n'+sh.fragmentShader.replace('#include <emissivemap_fragment>',
       '#include <emissivemap_fragment>\n  float fres=pow(1.0-clamp(abs(dot(normalize(vViewPosition),normal)),0.0,1.0),3.0);\n  totalEmissiveRadiance+=rimCol*fres*rimK;'); };
-  paint.customProgramCacheKey=()=>'sculptRim';
+  paint.customProgramCacheKey=()=>(prevK&&prevK()==='carFx'?'carFx+':'')+'sculptRim';
 }
+/* CARFX (vehicle fidelity pass; glsl-studies materials/06 thinfilm, wear/09 + 01 + 10, plus MengTo model-procedural-3d-cars
+   "player and traffic share the finish"): one shared patch for every car paint, so the whole grid shares a single program.
+   - orange peel: the clear coat's normal gets a triplanar micro-ripple in car space, near the camera only (aliasing fades it)
+   - pearl flip: thin-film interference tints the base colour by view angle, a few percent, mean 1 so it never adds light
+   - road grime: dust and tar thrown up the lower body, fading with height; bug spots on forward faces
+   uCfDirt is shared: 0 in the studio (the showroom stays clean), up on the street. Car space = the car group's own frame
+   (ground at y 0, +z nose), so the same numbers work for sculpted, GLB and traffic bodies. */
+const CARFX=(()=>{ const N=128, R=rng(2417), v=[]; for(let i=0;i<N*N;i++) v.push(R());
+  const sm=(x,y)=>{ x=(x%N+N)%N; y=(y%N+N)%N; const i=Math.floor(x), j=Math.floor(y), a=x-i, b=y-j, f=t=>t*t*(3-2*t), g=(p,q)=>v[((q%N)*N)+(p%N)]; return lerp(lerp(g(i,j),g(i+1,j),f(a)),lerp(g(i,j+1),g(i+1,j+1),f(a)),f(b)); };
+  const noise=new THREE.CanvasTexture(canvasTex(N,N,(g)=>{ const im=g.createImageData(N,N); for(let y=0;y<N;y++) for(let x=0;x<N;x++){ const n=.5*sm(x/8,y/8)+.3*sm(x/3,y/3)+.2*sm(x,y), c=Math.round(255*clamp(n*1.15-.08,0,1)); im.data.set([c,c,c,255],(y*N+x)*4); } g.putImageData(im,0,0); }));
+  noise.wrapS=noise.wrapT=THREE.RepeatWrapping; noise.anisotropy=2;
+  const u={uCfDirt:{value:0},uCfWet:{value:0},uCfNoise:{value:noise},uCfPeelMap:{value:WETMAPS.normal}};
+  const vert=['varying vec3 vCfP; varying vec3 vCfX,vCfY,vCfZ;','#include <project_vertex>\n  vCfP=transformed; vCfX=normalize(normalMatrix*vec3(1.,0.,0.)); vCfY=normalize(normalMatrix*vec3(0.,1.,0.)); vCfZ=normalize(normalMatrix*vec3(0.,0.,1.));'];
+  const pars=`varying vec3 vCfP; varying vec3 vCfX,vCfY,vCfZ; uniform float uCfDirt,uCfWet,uCfPearl,uCfPeel; uniform sampler2D uCfNoise,uCfPeelMap;
+float cfH(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+`;
+  const body=`#include <emissivemap_fragment>
+  { float cfD=length(vViewPosition); vec3 cfP=vCfP, cfV=normalize(vViewPosition);
+    #if defined(CLEARCOAT) && !defined(USE_INSTANCING)
+    float pk=(1.-smoothstep(5.,16.,cfD))*uCfPeel; // orange peel on the clear coat: triplanar ripple, a few mm across
+    if(pk>.01){ vec3 nO=vec3(dot(clearcoatNormal,vCfX),dot(clearcoatNormal,vCfY),dot(clearcoatNormal,vCfZ)), w=pow(abs(nO),vec3(4.)); w/=w.x+w.y+w.z+1e-4;
+      vec2 a=texture2D(uCfPeelMap,cfP.yz*22.).xy-.5, b=texture2D(uCfPeelMap,cfP.xz*22.).xy-.5, c=texture2D(uCfPeelMap,cfP.xy*22.).xy-.5;
+      vec3 d=vec3(0.,a)*w.x+vec3(b.x,0.,b.y)*w.y+vec3(c,0.)*w.z; clearcoatNormal=normalize(clearcoatNormal+(vCfX*d.x+vCfY*d.y+vCfZ*d.z)*.34*pk); }
+    #endif
+    float nv=clamp(dot(normal,cfV),0.,1.); // pearl flip: oil-film interference, mean 1
+    diffuseColor.rgb*=mix(vec3(1.),1.-cos(6.2832*2.*1.5*(210.+420.*(1.-nv))/vec3(630.,540.,460.)),uCfPearl);
+    float gn=texture2D(uCfNoise,cfP.xz*1.7+cfP.y*.9).r, gt=texture2D(uCfNoise,vec2(cfP.x+cfP.z,cfP.y*.35)*.8).r; // road grime thrown up the lower body, streaked downhill
+    float dirt=uCfDirt*(1.-.55*uCfWet)*smoothstep(.5,.05,cfP.y)*clamp(.3+1.0*gn,0.,1.)*(.88+.24*gt);
+    vec3 nO2=vec3(dot(normal,vCfX),dot(normal,vCfY),dot(normal,vCfZ));
+    vec2 bc=cfP.xy*34.; float bug=step(.962,cfH(floor(bc)))*smoothstep(.34,.12,length(fract(bc)-.5))*smoothstep(.45,.8,nO2.z)*step(.25,cfP.y)*uCfDirt*(1.-uCfWet); // bug spots on forward faces
+    dirt=clamp(dirt,0.,1.); diffuseColor.rgb=mix(mix(diffuseColor.rgb,vec3(.075,.062,.048),dirt*.72),vec3(.04,.045,.02),bug*.85);
+    roughnessFactor=mix(roughnessFactor,.88,max(dirt,bug)); metalnessFactor*=1.-max(dirt,bug)*.9; }`;
+  function fx(m,o){ o=o||{}; const pearl=o.pearl||0, peel=o.peel===undefined?1:o.peel;
+    m.onBeforeCompile=sh=>{ Object.assign(sh.uniforms,u); sh.uniforms.uCfPearl={value:pearl}; sh.uniforms.uCfPeel={value:peel};
+      sh.vertexShader=vert[0]+'\n'+sh.vertexShader.replace('#include <project_vertex>',vert[1]);
+      sh.fragmentShader=pars+sh.fragmentShader.replace('#include <emissivemap_fragment>',body); };
+    m.customProgramCacheKey=()=>'carFx'; m.extensions=Object.assign({},m.extensions); return m; }
+  return {fx,u};
+})();
 function carKit(g){
   const K={carbon:carbonMat()};
   K.add=(geo,m,x,y,z)=>{ const o=new THREE.Mesh(geo,m); o.position.set(x||0,y||0,z||0); g.add(o); return o; };
@@ -2998,6 +3046,7 @@ function buildCar(def,opts){
   opts=opts||{}; const B=BODIES[def.body||'wedge'], cid=def.chassisId||def.id; // rivals race a copy of an archive car under their own id
   const g=new THREE.Group();
   const paint=new THREE.MeshPhysicalMaterial({color:def.paint,metalness:def.metal,roughness:def.rough,clearcoat:def.matte?0:1,clearcoatRoughness:.03,envMapIntensity:1.25});
+  CARFX.fx(paint,{pearl:def.matte?0:(def.metal>.35?.14:.05),peel:def.matte?0:1}); // peel, pearl flip and road grime (shared program)
   if(!def.matte){ paint.normalMap=CARTEX.flake; paint.normalScale=new THREE.Vector2(.12+def.metal*.18,.12+def.metal*.18); } // metallic flake under a smooth clear coat
   const glass=new THREE.MeshPhysicalMaterial({color:0x0a0e14,metalness:.15,roughness:.02,clearcoat:1,clearcoatRoughness:.02,reflectivity:1,envMapIntensity:1.7});
   let flank=null; // side-surface sampler for the street vinyl
@@ -3272,7 +3321,7 @@ function fleetParked(S,mats,cols,kinds){ kinds=kinds||['sedan','suv','hatch','pi
     idx.forEach((i,j)=>{ pm.setMatrixAt(j,mats[i]); dm.setMatrixAt(j,mats[i]); pm.setColorAt(j,cols[i]); }); S.add(pm); S.add(dm); }); }
 function geoTint(g,hex){ const c=new THREE.Color(hex), n=g.attributes.position.count, a=new Float32Array(n*3); for(let i=0;i<n;i++){ a[i*3]=c.r; a[i*3+1]=c.g; a[i*3+2]=c.b; } g.setAttribute('color',new THREE.BufferAttribute(a,3)); return g; }
 const FLEET_WHEEL_M=new THREE.MeshStandardMaterial({vertexColors:true,metalness:.45,roughness:.55});
-function fleetPaint(color){ return FLEET_PAINT[color]||(FLEET_PAINT[color]=Object.assign(new THREE.MeshStandardMaterial({color,metalness:.5,roughness:.3,envMapIntensity:1.1}),{userData:{shared:true}})); }
+function fleetPaint(color){ return FLEET_PAINT[color]||(FLEET_PAINT[color]=Object.assign(CARFX.fx(new THREE.MeshStandardMaterial({color,metalness:.5,roughness:.3,envMapIntensity:1.1}),{pearl:.06,peel:0}),{userData:{shared:true}})); }
 function buildTrafficCar(color,kind){
   const id=kind||FLEET_PICK[FLEET_N++%FLEET_PICK.length], D=FLEET.find(d=>d.id===id), g=new THREE.Group(), paint=fleetPaint(color);
   const M={paint,glass:trafficGlassM,black:blackM,lamp:FLEET_LAMP_M,lens:LENS_M,tire:tireM,rim:TRAFFIC_RIM_M};
@@ -8168,6 +8217,7 @@ function draw(scene){
   if(DEV&&DEV.hold&&scene!==studio){ const H=DEV.hold; cam.position.fromArray(H.p); cam.lookAt(H.l[0],H.l[1],H.l[2]); if(H.fov&&cam.fov!==H.fov){ cam.fov=H.fov; cam.updateProjectionMatrix(); } }
   if(scene.userData.dome) scene.userData.dome.position.copy(cam.position);
   const clr=CLEAR&&scene!==studio, fog0=scene.fog, fd0=clr&&fog0&&fog0.isFogExp2?fog0.density:0; if(fd0) fog0.density=fd0*CLR.fog; // Clear: thinner fog for this frame only (restored after the render, so levels that animate their fog are unaffected)
+  CARFX.u.uCfDirt.value=scene===studio?0:.6; CARFX.u.uCfWet.value=LOOK.wet?1:0; // showroom stays clean
   if(scene!==studio){ WETFX.frame(scene,cam,racers,traffic); RETRO.frame(player||racers[0],scene); } // wet roads: pick the lamps and car lights the road reflects this frame
   { const f=scene.fog; CULL.far=!f?Infinity:f.isFogExp2?(f.density>0?2.6/f.density:Infinity):f.far; cam.getWorldPosition(CULL_V); CULL.x=CULL_V.x; CULL.y=CULL_V.y; CULL.z=CULL_V.z; cam.getWorldDirection(CULL_V); CULL.fx=CULL_V.x; CULL.fy=CULL_V.y; CULL.fz=CULL_V.z; }
   const racing=mode==='race'&&!!composer&&glowOn; if(racing!==DRAW_RACING){ DRAW_RACING=racing; document.body.classList.toggle('racing',racing); } // CSS grain off while racing, shader grain instead

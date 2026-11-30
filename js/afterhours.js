@@ -1225,6 +1225,10 @@ function carKit(g){
   K.halo=(x,y,z,r,bez)=>{ // round tail lamp: smoked lens, chrome bezel, two lit rings and a lit centre (reads as a lamp, not a red disc)
     K.add(new THREE.CircleGeometry(r,24),TAIL_LENS_M,x,y,z+.002).rotation.y=Math.PI; if(bez!==false) K.add(new THREE.TorusGeometry(r*1.07,r*.14,6,24),chromeTrimM,x,y,z-.002);
     [[.8,.115],[.43,.085]].forEach(([a,t])=>K.add(new THREE.TorusGeometry(r*a,r*t,5,28),tailM,x,y,z-.002)); K.add(new THREE.CircleGeometry(r*.16,12),tailM,x,y,z-.003).rotation.y=Math.PI; };
+  K.mouth=(T,F,lip,wk)=>{ // honeycomb radiator mouth cut into a bare painted nose face, sized from the body section at the nose; lip = lit or trim material
+    const s=T.sec(F-.03), y0=s.yb+.035, y1=Math.max(y0+.06,s.ys-.03), w=s.hs*(wk||.5), rr=Math.min(.03,(y1-y0)*.4), m=new THREE.Shape();
+    m.moveTo(-w+rr,y0); m.lineTo(w-rr,y0); m.quadraticCurveTo(w,y0,w,y0+rr); m.lineTo(w*.86,y1-rr); m.quadraticCurveTo(w*.86,y1,w*.86-rr,y1); m.lineTo(-w*.86+rr,y1); m.quadraticCurveTo(-w*.86,y1,-w*.86,y1-rr); m.lineTo(-w,y0+rr); m.quadraticCurveTo(-w,y0,-w+rr,y0);
+    K.add(new THREE.ShapeGeometry(m),lampHexM(0),0,0,F+.004); if(lip) K.tube([[-w*.86,y1+.008,F+.006],[w*.86,y1+.008,F+.006]],.006,lip,4); return {y0,y1,w,s}; };
   K.hex=(w,h,x,y,z,back,trim)=>{ const o=K.add(uvM(new THREE.PlaneGeometry(w,h),w,h),lampHexM(0),x,y,z); if(back) o.rotation.y=Math.PI; // honeycomb intake panel in place of a flat black plate, optional trim frame
     if(trim){ const e=back?-.004:.004, a=w/2, b=h/2; K.tube([[x-a,y-b,z+e],[x+a,y-b,z+e],[x+a,y+b,z+e],[x-a,y+b,z+e],[x-a,y-b,z+e]].map(p=>p),.005,trim,24,5); } return o; };
   K.airfoil=(chord,thick,span,m)=>{ const af=new THREE.Shape(), c=chord, t=thick; af.moveTo(0,0); af.bezierCurveTo(.03*c,.9*t,.25*c,1.2*t,.52*c,t); af.bezierCurveTo(.76*c,.7*t,.93*c,.25*t,c,0);
@@ -1638,6 +1642,7 @@ function mantisShell(g,def,B,paint,glass){
     K.glow(0xff2030,.8,sd*.7,.84,-R-.06); });
   K.top(-.62,.62,F-.3,F-.17,GLOSS_BLACK,.007,4);
   K.splitter(.9,F-.35,F+.02,.22);
+  K.mouth(T,F,K.carbon,.56); // the nose face below the hammerhead was bare paint
   // engine-deck louvers, raised longtail air-brake
   for(let i=0;i<6;i++){ const z=-1.9+i*.11; K.add(new THREE.BoxGeometry(.86,.012,.05),GLOSS_BLACK,0,T.top(0,z)+.01,z).rotation.x=-.1; }
   { const w=K.add(K.airfoil(.44,.05,1.78),paint,0,T.top(0,-2.12)+.12,-2.02); w.rotation.y=Math.PI/2; w.rotation.z=.42;
@@ -1809,9 +1814,7 @@ function vantaShell(g,def,B,paint,glass){
   K.splitter(1.0,F-.4,F+.02,.14);
   [1,-1].forEach(sd=>K.add(new THREE.BoxGeometry(.28,.012,.14),carbon,sd*.8,.26,F-.12).rotation.z=sd*.2);
   { // nose: the front face was a bare painted wall; open it into a honeycomb radiator mouth with a cyan lip, and a brake duct in each pod
-    const hx=lampHexM(0), s=T.sec(F-.03), y0=s.yb+.035, y1=Math.max(y0+.06,s.ys-.03), w=s.hs*.5, rr=Math.min(.03,(y1-y0)*.4), m=new THREE.Shape();
-    m.moveTo(-w+rr,y0); m.lineTo(w-rr,y0); m.quadraticCurveTo(w,y0,w,y0+rr); m.lineTo(w*.86,y1-rr); m.quadraticCurveTo(w*.86,y1,w*.86-rr,y1); m.lineTo(-w*.86+rr,y1); m.quadraticCurveTo(-w*.86,y1,-w*.86,y1-rr); m.lineTo(-w,y0+rr); m.quadraticCurveTo(-w,y0,-w+rr,y0);
-    K.add(new THREE.ShapeGeometry(m),hx,0,0,F+.004); K.tube([[-w*.86,y1+.008,F+.006],[w*.86,y1+.008,F+.006]],.006,cyan,4);
+    const hx=lampHexM(0), {y0,y1,s}=K.mouth(T,F,cyan);
     [1,-1].forEach(sd=>{ const d=K.add(new THREE.CircleGeometry(.055,20),hx,sd*s.hs*.8,(y0+y1)/2,F-.02); K.add(new THREE.TorusGeometry(.058,.008,5,20),carbon,sd*s.hs*.8,(y0+y1)/2,F-.018); void d; }); }
   K.add(uvM(new THREE.PlaneGeometry(1.7,.26),1.7,.26),lampHexM(0),0,.4,-R-.01).rotation.y=Math.PI;
   for(let i=0;i<9;i++) K.add(new THREE.BoxGeometry(.02,.24,.7),carbon,-.8+i*.2,.24,-R+.3);

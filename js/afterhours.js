@@ -23,7 +23,7 @@ const CARS=[
   rival:'Rival note: heavy through the chicane. Save boost for the exits.',
   note:'slides like\nbutter.', notePos:{l:'8%',t:'38%'},
   cam:{p:[-4.6,1.0,3.1],l:[0,0.5,0.7],roll:-.06,fov:30}},
- {id:'vanta',sculpt:'vanta',name:'VANTA LM',body:'vanta',lowPro:true,paint:0xf2f5f8,metal:.45,rough:.22,rim:0x0e1012,caliper:0x19c2ff,wing:true,world:'ice',
+ {id:'vanta',sculpt:'vanta',name:'VANTA LM',body:'vanta',lowPro:true,paint:0xf2f5f8,metal:.45,rough:.22,rim:0x1b1e23,rimLip:0x4b5058,caliper:0x19c2ff,wing:true,world:'ice',
   top:86,acc:24,grip:34,nitro:.9,
   kick:'Archive',loc:'North Cut',when:'Last run, 04:40',
   caption:'Built for a circuit that isn\'t there anymore. Now it lives in the tunnels.',
@@ -3042,10 +3042,14 @@ function wheelStyle(spin,side,style,rimM,def){
       at(new THREE.Mesh(W.cap,blackM),.172);
       for(let k=0;k<5;k++){ const a=k/5*Math.PI*2+Math.PI/5, n=new THREE.Mesh(W.nut,MACHINED_M); n.position.set(side*.172,Math.cos(a)*.068,Math.sin(a)*.068); spin.add(n); }
       break; }
-    case 'aero': // aero cover: flat disc with five teardrop windows
-      at(new THREE.Mesh(new THREE.CircleGeometry(.27,28),rimM),.15).rotation.y=side*Math.PI/2;
-      for(let k=0;k<5;k++){ const a=k/5*Math.PI*2, h=new THREE.Mesh(new THREE.CircleGeometry(.05,14),gapM); h.rotation.y=side*Math.PI/2;
-        h.position.set(side*.152,Math.cos(a)*.17,Math.sin(a)*.17); spin.add(h); } break;
+    case 'aero': { // aero cover: a bevelled plate with five teardrop windows cut through it, so the rotor (and its brake glow) shows behind
+      const ag=WHEEL_GEO.aero||(WHEEL_GEO.aero=(()=>{ const sh=new THREE.Shape(); sh.absarc(0,0,.27,0,Math.PI*2,false);
+        for(let k=0;k<5;k++){ const a=k/5*Math.PI*2, c=Math.cos(a), s=Math.sin(a), P=(u,v)=>new THREE.Vector2(u*c-v*s,u*s+v*c), h=new THREE.Path(), q=[P(.11,0),P(.15,.035),P(.235,.062),P(.255,0),P(.235,-.062),P(.15,-.035)];
+          h.moveTo(q[0].x,q[0].y); h.quadraticCurveTo(P(.12,.03).x,P(.12,.03).y,q[1].x,q[1].y); h.quadraticCurveTo(P(.19,.07).x,P(.19,.07).y,q[2].x,q[2].y); h.quadraticCurveTo(P(.27,.05).x,P(.27,.05).y,q[3].x,q[3].y);
+          h.quadraticCurveTo(P(.27,-.05).x,P(.27,-.05).y,q[4].x,q[4].y); h.quadraticCurveTo(P(.19,-.07).x,P(.19,-.07).y,q[5].x,q[5].y); h.quadraticCurveTo(P(.12,-.03).x,P(.12,-.03).y,q[0].x,q[0].y); sh.holes.push(h); }
+        const e=new THREE.ExtrudeGeometry(sh,{depth:.012,bevelEnabled:true,bevelThickness:.008,bevelSize:.007,bevelSegments:2,curveSegments:14}); e.translate(0,0,-.006); return e; })());
+      const cover=at(new THREE.Mesh(ag,rimM),.148); cover.rotation.y=side*Math.PI/2;
+      break; }
     default: { const n=def.spokes||6; for(let k=0;k<n;k++){ const s=new THREE.Mesh(new THREE.BoxGeometry(.03,.5,n>10?.03:.07),rimM); s.rotation.x=k*Math.PI/n; at(s,.16); } }
   }
 }

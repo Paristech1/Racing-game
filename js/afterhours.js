@@ -977,7 +977,7 @@ const CARTEX=(()=>{ const t=(c,rep)=>{ const x=new THREE.CanvasTexture(c); if(re
     [6,15,24].forEach(y=>g.fillRect(0,y,w,2)); for(let x=0;x<w;x+=8){ g.fillRect(x,0,2,6); g.fillRect(x+4,26,2,6); g.save(); g.translate(x,16); g.rotate(.6); g.fillRect(0,-5,2,10); g.restore(); } });
   const side=canvasTex(256,256,(g,w,h)=>{ g.fillStyle='#050506'; g.fillRect(0,0,w,h);
     g.strokeStyle='#0d0d0e'; g.lineWidth=10; g.beginPath(); g.arc(128,128,112,0,7); g.stroke();
-    g.fillStyle='#1d1e21'; g.font='800 15px "Arial Narrow",Arial,sans-serif'; g.textAlign='center'; g.textBaseline='middle';
+    g.fillStyle='#4b4d53'; g.font='800 15px "Arial Narrow",Arial,sans-serif'; g.textAlign='center'; g.textBaseline='middle';
     ['AFTERHOURS','R19','AFTERHOURS','R19'].forEach((s,i)=>{ g.save(); g.translate(128,128); g.rotate(i*Math.PI/2); g.fillText(s,0,-100); g.restore(); }); });
   const rotor=canvasTex(128,128,(g,w,h)=>{ const gr=g.createRadialGradient(64,64,10,64,64,64); gr.addColorStop(0,'#2a2c30'); gr.addColorStop(.45,'#5a5e64'); gr.addColorStop(.9,'#8d9299'); gr.addColorStop(1,'#3a3c40');
     g.fillStyle=gr; g.fillRect(0,0,w,h); g.fillStyle='#16171a'; for(let i=0;i<36;i++){ const a=i/36*Math.PI*2, r=40+(i%3)*7; g.beginPath(); g.arc(64+Math.cos(a)*r,64+Math.sin(a)*r,2.2,0,7); g.fill(); } });
@@ -985,8 +985,15 @@ const CARTEX=(()=>{ const t=(c,rep)=>{ const x=new THREE.CanvasTexture(c); if(re
     g.fillStyle=o?'#1d2025':'#0e1013'; g.fillRect(x,y,8,8); g.fillStyle='rgba(255,255,255,.06)'; if(o) g.fillRect(x,y+1,8,2); else g.fillRect(x+1,y,2,8); } });
   return {flake:t(flake,6),tread:t(tread),side:t(side),rotor:t(rotor),carbon:t(carbon,3)};
 })();
-const tireTreadM=new THREE.MeshStandardMaterial({color:0x0e0e0f,roughness:.9,envMapIntensity:.5,bumpMap:CARTEX.tread,bumpScale:.015}), tireSideM=new THREE.MeshStandardMaterial({map:CARTEX.side,roughness:.92,metalness:0,envMapIntensity:.4});
+const tireTreadM=new THREE.MeshStandardMaterial({color:0x0e0e0f,roughness:.9,envMapIntensity:.5,bumpMap:CARTEX.tread,bumpScale:.015}), tireSideM=new THREE.MeshStandardMaterial({map:CARTEX.side,roughness:.74,metalness:0,envMapIntensity:.75}); // soft rubber sheen at grazing angles; the lettering is readable now
 const rotorM=new THREE.MeshStandardMaterial({map:CARTEX.rotor,metalness:.85,roughness:.35}), barrelM=new THREE.MeshStandardMaterial({color:0x0a0a0b,metalness:.6,roughness:.5,side:THREE.DoubleSide});
+/* brake heat (glsl-studies wear + MengTo "moving parts stay independent"): each car owns a clone of the rotor material whose
+   emissive follows that car's braking (`heat`, 0..1, eased in poseRacer). The glow sits at the rotor's rim, where the pads
+   bite, and breathes with a ventilation pattern; same program for every car, so no extra compile. */
+function heatRotor(heat){ const m=rotorM.clone(); m.userData.shared=false;
+  m.onBeforeCompile=sh=>{ sh.uniforms.uHeat=heat; sh.fragmentShader='uniform float uHeat;\n'+sh.fragmentShader.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+  { vec2 rc=vUv-.5; float rr=length(rc)*2., an=atan(rc.y,rc.x), hs=smoothstep(.55,.98,rr)*(.7+.3*sin(an*18.+rr*26.)); totalEmissiveRadiance+=vec3(1.4,.4,.07)*hs*uHeat*uHeat; }`); };
+  m.customProgramCacheKey=()=>'rotorHeat'; return m; }
 const trimM=new THREE.MeshStandardMaterial({color:0x050506,metalness:.2,roughness:.25}), chromeTrimM=new THREE.MeshStandardMaterial({color:0xdfe4ea,metalness:1,roughness:.1});
 const carbonM=new THREE.MeshStandardMaterial({map:CARTEX.carbon,metalness:.45,roughness:.28,envMapIntensity:1.1});
 const gapM=new THREE.MeshBasicMaterial({color:0x020203}), lensM=new THREE.MeshStandardMaterial({color:0x0b0e13,metalness:.9,roughness:.08}), exhM=new THREE.MeshStandardMaterial({color:0xb8bec6,metalness:1,roughness:.18});
@@ -3162,7 +3169,7 @@ function buildCar(def,opts){
   [[B.tr,B.wb],[-B.tr,B.wb],[B.tr,-B.wb],[-B.tr,-B.wb]].forEach(([x,z])=>{ const s=shadowPlane(.9,1.1); s.position.set(x,.025,z); g.add(s); }); // wheel contact shadows
   const rimM=def.bronze?bronzeM():new THREE.MeshStandardMaterial({color:def.rim,metalness:def.chrome?1:.8,roughness:def.chrome?.08:.3});
   const calM=new THREE.MeshStandardMaterial({color:def.caliper,roughness:.4,metalness:.2});
-  const wheels=[], steers=[], wr=B.wr, sc=wr/.37;
+  const wheels=[], steers=[], wr=B.wr, sc=wr/.37, heat={value:0}, rotorH=heatRotor(heat);
   [[B.tr,B.wb],[-B.tr,B.wb],[B.tr,-B.wb],[-B.tr,-B.wb]].forEach(([x,z],i)=>{
     const holder=new THREE.Group(); holder.position.set(x,wr,z); g.add(holder);
     const spin=new THREE.Group(); spin.scale.setScalar(sc); holder.add(spin);
@@ -3172,7 +3179,7 @@ function buildCar(def,opts){
       const sx=Math.sign(x), band=new THREE.Mesh(WISP_BAND_GEO,WISP_LIME); band.rotation.y=Math.PI/2*sx; band.position.x=sx*.154; spin.add(band); }
     const side=Math.sign(x);
     const barrel=new THREE.Mesh(BARREL_GEO,barrelM); barrel.rotation.z=Math.PI/2; barrel.position.x=side*.05; spin.add(barrel);
-    const rotor=new THREE.Mesh(ROTOR_GEO,[barrelM,rotorM,rotorM]); rotor.rotation.z=Math.PI/2; rotor.position.x=side*.02; spin.add(rotor);
+    const rotor=new THREE.Mesh(ROTOR_GEO,[barrelM,rotorH,rotorH]); rotor.rotation.z=Math.PI/2; rotor.position.x=side*.02; spin.add(rotor);
     if(!openTire){ const back=new THREE.Mesh(WHEELHOUSE_GEO,barrelM); back.position.x=side*-.05; back.rotation.y=side>0?0:Math.PI; spin.add(back); } // the tire is open now: close the barrel's inboard end so the spokes show the rotor, not the far wheel
     if(!['forged','six','wisp','abs','turbine','deep6','deep10'].includes((STREET[cid]||{}).wheel)){ const disc=new THREE.Mesh(new THREE.RingGeometry(.2,.27,28),rimM); disc.rotation.y=side*Math.PI/2; disc.position.x=side*.14; spin.add(disc); } // forged wheels are open between the spokes
     const lip=new THREE.Mesh(new THREE.TorusGeometry(.29,.025,6,28),def.rimLip?new THREE.MeshStandardMaterial({color:def.rimLip,roughness:.35,metalness:.3}):rimM); lip.rotation.y=Math.PI/2; lip.position.x=side*.155; spin.add(lip);
@@ -3201,7 +3208,7 @@ function buildCar(def,opts){
     wheels.push(spin); if(i<2) steers.push(holder);
   });
   mergeByMaterial(g); wheels.forEach(w=>{ splitMulti(w); mergeByMaterial(w); }); // perf: tire/rotor material groups fold in with the rest of the wheel
-  return {group:g,wheels,steers,paint,def};
+  return {group:g,wheels,steers,paint,def,heat};
 }
 /* ---- TRAFFIC FLEET (MengTo/Skills model-procedural-3d-cars) ----
    Five everyday cars, each from one measured table instead of a box: metres, +Y up, +Z to the nose, origin on the ground
@@ -8135,6 +8142,7 @@ if(DEV) window.AHDEV={
   state:()=>({mode,ev:EV&&EV.id,L:TR&&TR.L,wet:LOOK.wet}),
   pick:id=>{ const i=EVENTS.findIndex(e=>e.id===id); if(i<0) return false; EVI=i; if(mode==='events') renderEvent(0,true); return true; },
   dry:()=>setWeather(false), wet:()=>setWeather(true),
+  sel:id=>{ const i=CARS.findIndex(c=>c.id===id); if(i<0) return false; sel=i; page=i; return true; }, // look-dev: choose the car the next AHDEV.race() drives
   studs:()=>{ const out={n:0,near:null}, r=player||racers[0], m4=new THREE.Matrix4(), v=new THREE.Vector3(); let best=1e9; if(RS) RS.traverse(o=>{ if(o.isInstancedMesh&&o.material.customProgramCacheKey&&o.material.customProgramCacheKey()==='retroStud'){ out.n+=o.count; for(let i=0;i<o.count;i++){ o.getMatrixAt(i,m4); v.setFromMatrixPosition(m4); const d=v.distanceToSquared(r.m.group.position); if(d<best&&v.clone().sub(r.m.group.position).dot(new THREE.Vector3(0,0,1).applyQuaternion(r.m.group.quaternion))>14){ best=d; out.near=v.toArray(); } } } }); return out; }, // look-dev: how many retro studs, and the nearest one ahead of the player
   cam:(p,l,fov)=>{ DEV.hold={p,l,fov}; },
   track:(s,x,h,back,ahead,fov)=>{ const F=mkF(); frame(s-(back||0),F); const P=F.p.clone().addScaledVector(F.r,x||0); P.y+=h||2;
@@ -9735,6 +9743,7 @@ function poseRacer(r,dt){
   if(dt>0){ const la=(r.v-(r.pv===undefined?r.v:r.pv))/dt; r.accS=lerp(r.accS||0,clamp(la,-45,35),1-Math.exp(-dt*7)); if(!(r.airT>0)) r.m.group.rotateX(clamp(-r.accS*.0007,-.018,.026)); } r.pv=r.v;
   if(r.label){ const cd=r.m.group.position.distanceTo(cam.position); r.label.material.opacity=clamp((cd-5)/7,0,1)*clamp((170-cd)/50,0,1); } // no screen-filling tag when a car is on your bumper
   if(r.bumpT){ r.bumpT-=dt; r.m.group.position.y+=Math.sin(clamp(r.bumpT*38,0,12))*(r.bumpT>0?.14:-.1)*clamp(Math.abs(r.bumpT)/.2,0,1); }
+  if(r.m.heat&&dt>0){ const tgt=clamp((r.brk||0)*1.4,0,1)*clamp(r.v/60,0,1); r.heatV=lerp(r.heatV||0,tgt,1-Math.exp(-dt*(tgt>(r.heatV||0)?4:.9))); r.m.heat.value=r.heatV; } // discs heat fast, cool slowly
   r.m.wheels.forEach(w=>w.rotation.x+=r.v*dt/.37);
   r.m.steers.forEach(s=>s.rotation.y=-r.steer*.35);
   if(r.bubble){ const on=r.fxShield>0; r.bubble.visible=on; if(on){ const k=1+Math.sin(ghostT*9)*.05; r.bubble.scale.set(1.55*k,1.05*k,2.9*k); } }

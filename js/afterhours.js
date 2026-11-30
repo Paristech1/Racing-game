@@ -1166,6 +1166,7 @@ function carbonMat(){ if(CARBON_M) return CARBON_M;
 }
 /* ---- shared kit for the sculpted cars (Kage R, Overload 3K, Volcano P1) ---- */
 const AMBER_M=new THREE.MeshBasicMaterial({color:0xff8a1a,toneMapped:false});
+const SMOKED_TAIL_LENS_M=new THREE.MeshPhysicalMaterial({color:0x4a0610,metalness:0,roughness:.06,clearcoat:1,clearcoatRoughness:.03,transparent:true,opacity:.62,depthWrite:false,envMapIntensity:1.6}); // see-through red lens over lit strips (GLB tails)
 const TAIL_LENS_M=new THREE.MeshStandardMaterial({color:0x2a0306,emissive:0x1a0002,roughness:.12,metalness:.3,envMapIntensity:1.4}); // smoked red tail lens: lit bars sit on it
 const LENS_M=new THREE.MeshPhysicalMaterial({color:0xffffff,metalness:0,roughness:.02,clearcoat:1,clearcoatRoughness:.02,transparent:true,opacity:.26,depthWrite:false,envMapIntensity:2});
 const GLOSS_BLACK=new THREE.MeshPhysicalMaterial({color:0x07080a,metalness:.3,roughness:.12,clearcoat:1,clearcoatRoughness:.03});
@@ -2581,7 +2582,8 @@ function zephyrShell(g,def,B,paint,glass){
     K.tube(pts,.01,blade,22); K.glow(def.accent||0x14e0c8,.55,sd*(T.sec(0).hl+.02),T.sec(0).yb+.2,0);
     K.shut(sd,.55); K.shut(sd,-.35);
     K.lens(sd*.46,T.top(sd*.46,F-.3)+.012,F-.3,.2,.022,.11,.42,sd*.28); // slim headlamp slit set into the fender slope
-    K.glow(0xd8fff6,.7,sd*.46,T.top(sd*.46,F-.3)+.03,F-.2);
+    { const a=[sd*.34,T.top(sd*.34,F-.4)+.012,F-.4], b=[sd*.58,T.top(sd*.58,F-.2)+.012,F-.2]; K.tube([a,[(a[0]+b[0])/2,(a[1]+b[1])/2+.004,(a[2]+b[2])/2],b],.007,headM,8); } // lit LED slit inside the clear lens (the lens alone read as a blob)
+    K.glow(0xd8fff6,.45,sd*.46,T.top(sd*.46,F-.3)+.03,F-.2);
     K.tube([[sd*.2,.52,-R-.01],[sd*.48,.5,-R-.01],[sd*.58,.42,-R+.04]],.012,tailM,8);
     K.glow(0xff2030,.7,sd*.42,.48,-R-.06);
     const it=K.add(K.scoop(.7,.28),carbon,sd>0?.72:-.78,.28,-.2); it.rotation.y=Math.PI/2;
@@ -2591,7 +2593,7 @@ function zephyrShell(g,def,B,paint,glass){
   { const c=T.sec(F), lb=[]; for(let i=0;i<=12;i++){ const x=lerp(-.84,.84,i/12)*c.hl; lb.push([x,c.yb+.16,F+.03-.04*x*x]); } K.tube(lb,.013,blade,24); // full-width light bar across the nose face
     K.glow(def.accent||0x14e0c8,.5,0,c.yb+.16,F+.05); }
   K.splitter(.72,F-.28,F+.02,.14);
-  K.add(new THREE.PlaneGeometry(.62,.06),GLOSS_BLACK,0,.22,F+.004);
+  K.hex(.62,.06,0,.22,F+.004);
   for(let i=0;i<6;i++) K.add(new THREE.BoxGeometry(.016,.16,.42),carbon,-.42+i*.17,.18,-R+.2);
   K.add(new THREE.BoxGeometry(1.15,.02,.5),teal,0,.14,-R+.18);
   { const w=K.add(K.airfoil(.42,.05,1.55),carbon,0,1.02,-2.05); w.rotation.y=Math.PI/2; w.rotation.z=.1;
@@ -2615,7 +2617,9 @@ function wispGlbShell(g,def,B,paint,glass,opts){
   const parts=glbParts('wisp',opts&&opts.lod); if(!parts) return wispShell(g,def,B,paint,glass,opts);
   const K=carKit(g); rimPaint(paint,0x8fa0ff,.07); paint.color.set(def.paint||0x050506); paint.metalness=.55; paint.roughness=.08; paint.clearcoat=1; paint.clearcoatRoughness=.008; paint.envMapIntensity=1.5;
   const MATS={PAINT:paint,CARBON:K.carbon,GLASS:WISP_GLASS,GLOSSBLACK:GLOSS_BLACK,GAP:gapM,HEAD:headM,TAIL:tailM,CHROME:chromeTrimM,LENS:LENS_M,SATIN:WISP_SATIN,LIME:WISP_LIME,INTERIOR:WISP_CABIN,RED:WISP_RED};
-  parts.forEach(p=>{ const m=new THREE.Mesh(p.geo,MATS[p.key]||paint); if(p.key==='GLASS') m.renderOrder=3; g.add(m); });
+  parts.forEach(p=>{ let mat=MATS[p.key]||paint;
+    if(p.key==='LENS'){ if(!p.geo.boundingBox) p.geo.computeBoundingBox(); if(p.geo.boundingBox.max.z<0) mat=SMOKED_TAIL_LENS_M; } // the clear lens read as a pale grey box over the tail strips: smoke it red at the back
+    const m=new THREE.Mesh(p.geo,mat); if(p.key==='GLASS') m.renderOrder=3; g.add(m); });
   { const pr=K.add(new THREE.PlaneGeometry(.5,.13),new THREE.MeshStandardMaterial({map:plateTex(def.plate||'WISP07'),roughness:.5}),0,.63,-2.148); pr.rotation.y=Math.PI; }
   [1,-1].forEach(sd=>{ K.glow(0xd8f0ff,.55,sd*.63,.69,2.2); K.glow(0xff2030,.38,sd*.64,.87,-2.21); K.glow(0xd8f0ff,.22,sd*.75,.38,2.17); });
   K.glow(0xff2030,.25,0,.245,-2.1);

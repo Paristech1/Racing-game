@@ -3176,7 +3176,9 @@ function buildCar(def,opts){
   streetStyle(g,def,B,cid,flank||((sd,z)=>[[sd*(B.w/2+.146),B.base+.14],[sd*(B.w/2+.146),B.base+.5]]));
   g.add(shadowPlane(B.w+1.05,(B.front+B.rear)*1.24));
   [[B.tr,B.wb],[-B.tr,B.wb],[B.tr,-B.wb],[-B.tr,-B.wb]].forEach(([x,z])=>{ const s=shadowPlane(.9,1.1); s.position.set(x,.025,z); g.add(s); }); // wheel contact shadows
-  const rimM=def.bronze?bronzeM():new THREE.MeshStandardMaterial({color:def.rim,metalness:def.chrome?1:.8,roughness:def.chrome?.08:.3});
+  // near-black rims are the look, but a dark metal at .8 metalness only reflects the dark night env and the spokes vanish into the tyre: lift the albedo to a gunmetal floor and let a satin finish catch the env
+  const rimC=new THREE.Color(def.rim), rimL=rimC.r*.3+rimC.g*.59+rimC.b*.11, rimDark=!def.chrome&&!def.bronze&&rimL<.16; if(rimDark) rimC.lerp(new THREE.Color(.2,.21,.235),.75*(1-rimL/.16));
+  const rimM=def.bronze?bronzeM():new THREE.MeshStandardMaterial({color:rimC,metalness:def.chrome?1:(rimDark?.62:.8),roughness:def.chrome?.08:(rimDark?.36:.3),envMapIntensity:rimDark?1.7:1});
   const calM=new THREE.MeshStandardMaterial({color:def.caliper,roughness:.4,metalness:.2});
   const wheels=[], steers=[], wr=B.wr, sc=wr/.37, heat={value:0}, rotorH=heatRotor(heat);
   [[B.tr,B.wb],[-B.tr,B.wb],[B.tr,-B.wb],[-B.tr,-B.wb]].forEach(([x,z],i)=>{

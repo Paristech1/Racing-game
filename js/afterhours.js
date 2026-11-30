@@ -2684,7 +2684,7 @@ function lumenShell(g,def,B,paint,glass){
     K.add(new THREE.PlaneGeometry(.26,.07),lensM,sd*.5,.55,F+.004); K.tube([[sd*.32,.58,F+.008],[sd*.5,.56,F+.008],[sd*.66,.5,F+.004]],.01,headM,10); K.glow(0xcfe6ff,.55,sd*.5,.55,F+.06);
     K.tube([[sd*.24,.8,-R-.01],[sd*.5,.8,-R-.012],[sd*.74,.76,-R-.01]],.016,tailM,12); K.glow(0xff2030,.8,sd*.58,.79,-R-.07); });
   K.add(new THREE.PlaneGeometry(.86,.13),hx,0,.36,F+.004); K.splitter(.82,F-.32,F+.02,.2);
-  K.add(new THREE.PlaneGeometry(1.2,.2),GLOSS_BLACK,0,.46,-R-.008).rotation.y=Math.PI;
+  K.hex(1.2,.2,0,.46,-R-.008,true);
   for(let i=0;i<5;i++) K.add(new THREE.BoxGeometry(.02,.12,.3),K.carbon,-.36+i*.18,.34,-R+.1);
   [-.3,.3].forEach(x=>K.pipe(x,.4,-R-.05,.046)); K.plate(def,.6,-R-.02);
   return T;
@@ -2710,13 +2710,13 @@ function briglineShell(g,def,B,paint,glass){
   { const y=canopyY(C,T,0,-2.08); const w=K.add(new THREE.BoxGeometry(1.1,.03,.22),GLOSS_BLACK,0,y+.02,-2.14); w.rotation.x=.14; }
   [1,-1].forEach(sd=>{ K.shut(sd,.85); K.shut(sd,-.45); K.mirror(sd,.82,paint); K.sill(sd,-WB+WR+.2,WB-WR-.2,.04,.2,CLAD_M);
     // tall tail lamps at the tailgate corners
-    K.add(new THREE.BoxGeometry(.2,.2,.02),tailM,sd*.76,.98,-R-.012); K.glow(0xff2030,.9,sd*.76,.98,-R-.07);
+    K.add(new THREE.BoxGeometry(.2,.2,.02),TAIL_LENS_M,sd*.76,.98,-R-.012); for(let i=0;i<4;i++) K.add(new THREE.BoxGeometry(.17,.018,.01),tailM,sd*.76,.91+i*.047,-R-.024); K.glow(0xff2030,.65,sd*.76,.98,-R-.07); // smoked lens, four lit bars
     // front: slim lamps with an LED line, fog lamps
     K.add(new THREE.PlaneGeometry(.28,.09),lensM,sd*.54,.7,F+.004); K.tube([[sd*.42,.74,F+.008],[sd*.64,.74,F+.008]],.011,headM,6); K.glow(0xcfe6ff,.55,sd*.54,.7,F+.06);
     K.add(new THREE.CircleGeometry(.05,16),lensM,sd*.62,.36,F+.004); });
   K.add(new THREE.PlaneGeometry(.96,.16),hx,0,.6,F+.006); K.add(new THREE.BoxGeometry(.96,.014,.012),acc,0,.675,F+.012);
   K.add(new THREE.PlaneGeometry(1.1,.14),hx,0,.38,F+.002); K.splitter(.9,F-.34,F+.03,.18);
-  K.add(new THREE.PlaneGeometry(1.7,.22),GLOSS_BLACK,0,.5,-R-.008).rotation.y=Math.PI;
+  K.hex(1.7,.22,0,.5,-R-.008,true);
   for(let i=0;i<5;i++) K.add(new THREE.BoxGeometry(.02,.12,.3),K.carbon,-.4+i*.2,.34,-R+.1);
   [-.5,.5].forEach(x=>K.pipe(x,.36,-R-.05,.05)); K.plate(def,.7,-R-.02);
   return T;
@@ -2737,7 +2737,7 @@ function pulse2Shell(g,def,B,paint,glass){
   sculptCanopy(g,C,T,glass,GLOSS_BLACK,K); outlawKit(K,T,C);
   archBlisters(K,T,B,paint,.034,.1,.016);
   // nose: closed face, full-width light bar, blade lamps at the corners, low hex intake
-  K.add(new THREE.PlaneGeometry(1.0,.1),GLOSS_BLACK,0,.4,F+.005);
+  K.hex(1.0,.1,0,.4,F+.005);
   K.tube([[-.5,.42,F+.012],[0,.4,F+.014],[.5,.42,F+.012]],.012,cy,20);
   K.add(new THREE.PlaneGeometry(1.0,.1),hx,0,.26,F+.003);
   [1,-1].forEach(sd=>{ K.add(new THREE.PlaneGeometry(.2,.06),lensM,sd*.45,.42,F+.004); K.tube([[sd*.36,.44,F+.01],[sd*.56,.4,F+.006]],.01,headM,8); K.glow(0xcfe6ff,.5,sd*.45,.42,F+.05);
@@ -2747,7 +2747,8 @@ function pulse2Shell(g,def,B,paint,glass){
   K.tube([[-.3,.76,-R-.012],[0,.77,-R-.014],[.3,.76,-R-.012]],.012,tailM,12);
   K.splitter(.78,F-.28,F+.02,.16);
   { const y=kfCR(C.htK,-1.05); const w=K.add(new THREE.BoxGeometry(1.1,.03,.24),GLOSS_BLACK,0,y+.005,-1.28); w.rotation.x=.2; }
-  K.add(new THREE.PlaneGeometry(1.3,.16),GLOSS_BLACK,0,.4,-R-.008).rotation.y=Math.PI;
+  K.hex(1.3,.16,0,.4,-R-.008,true); K.tube([[-.62,.49,-R-.012],[0,.495,-R-.014],[.62,.49,-R-.012]],.007,cy,12); // accent pinline over the honeycomb
+  for(let i=0;i<5;i++) K.add(new THREE.BoxGeometry(.02,.13,.34),K.carbon,-.4+i*.2,.3,-R+.12); // diffuser strakes: the EV tail had nothing below the light bar
   for(let i=0;i<5;i++) K.add(new THREE.BoxGeometry(.02,.12,.3),K.carbon,-.32+i*.16,.28,-R+.1);
   K.plate(def,.52,-R-.02);
   return T;
@@ -2835,14 +2836,14 @@ function needleShell(g,def,B,paint,glass){
   // twin orange stripes over hood, roof and hatch
   [.1,-.1].forEach(x=>{ K.top(x-.04,x+.04,C.z1-.02,F-.08,pin,.006,16); K.roof(x-.04,x+.04,C.z0+.08,C.z1-.06,pin,.02,14); });
   // front: round halo lamps, slim black grille with an orange pinline, honeycomb lower intake
-  K.add(new THREE.PlaneGeometry(.36,.1),GLOSS_BLACK,0,.64,F+.006); K.add(new THREE.BoxGeometry(.36,.01,.01),pin,0,.585,F+.012);
+  K.hex(.36,.1,0,.64,F+.006); K.add(new THREE.BoxGeometry(.36,.01,.01),pin,0,.585,F+.012);
   K.add(new THREE.PlaneGeometry(.8,.13),hx,0,.38,F+.004);
   [1,-1].forEach(sd=>{ K.add(new THREE.TorusGeometry(.085,.016,8,26),headM,sd*.46,.64,F+.03); K.add(new THREE.CircleGeometry(.07,22),lensM,sd*.46,.64,F+.024); K.glow(0xcfe6ff,.6,sd*.46,.64,F+.08);
     K.shut(sd,.65); K.shut(sd,-.45); K.mirror(sd,.7,GLOSS_BLACK); K.sill(sd,-WB+WR+.15,WB-WR-.15,.03,.14,GLOSS_BLACK);
-    K.add(new THREE.TorusGeometry(.075,.014,8,24),tailM,sd*.58,.9,-R-.014); K.add(new THREE.CircleGeometry(.06,20),gapM,sd*.58,.9,-R-.01).rotation.y=Math.PI; K.glow(0xff2030,.85,sd*.58,.9,-R-.07); });
+    K.add(new THREE.TorusGeometry(.075,.014,8,24),tailM,sd*.58,.9,-R-.014); K.halo(sd*.58,.9,-R-.01,.062,false); K.glow(0xff2030,.75,sd*.58,.9,-R-.07); });
   { const y=kfCR(C.htK,-1.45); K.add(new THREE.BoxGeometry(1.05,.03,.22),GLOSS_BLACK,0,y+.004,-1.48); K.add(new THREE.BoxGeometry(1.05,.012,.012),pin,0,y+.02,-1.48); }
   K.splitter(.72,F-.26,F+.03,.18);
-  K.add(new THREE.PlaneGeometry(1.2,.16),GLOSS_BLACK,0,.46,-R-.008).rotation.y=Math.PI;
+  K.hex(1.2,.16,0,.46,-R-.008,true);
   for(let i=0;i<4;i++) K.add(new THREE.BoxGeometry(.02,.12,.26),K.carbon,-.3+i*.2,.34,-R+.1);
   K.pipe(0,.4,-R-.05,.05); K.plate(def,.66,-R-.02);
   return T;
